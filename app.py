@@ -3,7 +3,7 @@ import os
 import threading
 import time
 from datetime import datetime
-from flask import Flask, jsonify, render_template_string
+from flask import Flask, jsonify, render_template_string, request
 import pypowerwall
 
 app = Flask(__name__)
@@ -17,7 +17,7 @@ pw = pypowerwall.Powerwall(
 )
 
 HISTORY_FILE = "/home/sasha/powerwall/history.json"
-MAX_POINTS = 720  # 1 година при інтервалі 5 секунд (720 * 5 сек = 3600 сек)
+MAX_POINTS = 17280  # 24 години при інтервалі 5 секунд (24 * 3600 / 5)
 history_lock = threading.Lock()
 
 MODE_NAMES = {
@@ -26,12 +26,21 @@ MODE_NAMES = {
     "autonomous": "Автономний / За тарифом (Time-Based Control)"
 }
 
+# Доступні періоди відображення у секундах
+RANGES_SECONDS = {
+    "15m": 15 * 60,
+    "1h": 60 * 60,
+    "6h": 6 * 60 * 60,
+    "24h": 24 * 60 * 60
+}
+
 
 def load_history():
     if os.path.exists(HISTORY_FILE):
         try:
             with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+                return data[-MAX_POINTS:] if isinstance(data, list) else []
         except Exception:
             return []
     return []
@@ -39,13 +48,43 @@ def load_history():
 
 def save_history(data):
     try:
-        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+        tmp_file = HISTORY_FILE + ".tmp"
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
+        os.replace(tmp_file, HISTORY_FILE)
     except Exception:
         pass
 
 
 history_data = load_history()
+
+
+def get_filtered_history(range_key="1h"):
+    """Повертає історію за обраний період із проріджуванням для швидкої роботи браузера."""
+    seconds = RANGES_SECONDS.get(range_key, 3600)
+    cutoff_ts = time.time() - seconds
+
+    with history_lock:
+        # Відбираємо точки за потрібний часовий відрізок
+        filtered = [
+            p for p in history_data
+            if p.get("ts", 0) >= cutoff_ts
+        ]
+        # Якщо старі записи без поля ts, беремо останні N точок
+        if not filtered and history_data:
+            fallback_count = min(len(history_data), seconds // 5)
+            filtered = history_data[-fallback_count:]
+
+    # Обмежуємо кількість точок на графіку до ~360 для плавної отрисовки на 6г/24г
+    max_chart_points = 360
+    if len(filtered) > max_chart_points:
+        step = len(filtered) / max_chart_points
+        sampled = [filtered[int(i * step)] for i in range(max_chart_points)]
+        if sampled[-1] != filtered[-1]:
+            sampled.append(filtered[-1])
+        return sampled
+
+    return filtered
 
 
 def background_collector():
@@ -61,8 +100,10 @@ def background_collector():
                 load_w = power_data.get("load", 0) or 0
                 bat_w = power_data.get("battery", 0) or 0
 
+                now_ts = int(time.time())
                 point = {
-                    "time": datetime.now().strftime("%H:%M:%S"),
+                    "ts": now_ts,
+                    "time": datetime.fromtimestamp(now_ts).strftime("%H:%M:%S"),
                     "level": round(level, 1),
                     "load": round(abs(load_w) / 1000, 2),
                     "site": round(site_w / 1000, 2),     # + імпорт, - експорт
@@ -96,7 +137,7 @@ def format_kw(watts):
     return f"{abs(watts) / 1000:.2f}"
 
 
-def get_current_snapshot():
+def get_current_snapshot(range_key="1h"):
     level = pw.level()
     reserve = pw.get_reserve()
     raw_mode = pw.get_mode()
@@ -131,9 +172,6 @@ def get_current_snapshot():
     reserve_str = f"{round(reserve)}" if reserve is not None else "—"
     mode_str = MODE_NAMES.get(raw_mode, raw_mode or "Невідомо")
 
-    with history_lock:
-        hist_copy = list(history_data)
-
     return {
         "level": level_str,
         "level_num": level_num,
@@ -146,7 +184,7 @@ def get_current_snapshot():
         "site_kw": format_kw(site_w),
         "site_status": site_status,
         "site_class": site_class,
-        "history": hist_copy,
+        "history": get_filtered_history(range_key),
         "updated_at": datetime.now().strftime("%H:%M:%S")
     }
 
@@ -236,6 +274,34 @@ HTML_TEMPLATE = """
             height: 100%;
             background-color: #4caf50;
             transition: width 0.5s ease;
+        }
+        .range-switcher {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 16px;
+            background-color: #1e1e1e;
+            padding: 6px;
+            border-radius: 12px;
+        }
+        .range-btn {
+            flex: 1;
+            padding: 8px 0;
+            background: transparent;
+            border: none;
+            color: #9e9e9e;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .range-btn:hover {
+            color: #ffffff;
+            background-color: #2a2a2a;
+        }
+        .range-btn.active {
+            background-color: #2e7d32;
+            color: #ffffff;
         }
         .chart-container {
             position: relative;
@@ -341,6 +407,14 @@ HTML_TEMPLATE = """
                 <div class="value mode" id="modeVal">{{ data.mode }}</div>
             </div>
 
+            <!-- Перемикач періоду історії -->
+            <div class="range-switcher">
+                <button type="button" class="range-btn" data-range="15m" onclick="setRange('15m')">15 хв</button>
+                <button type="button" class="range-btn active" data-range="1h" onclick="setRange('1h')">1 год</button>
+                <button type="button" class="range-btn" data-range="6h" onclick="setRange('6h')">6 год</button>
+                <button type="button" class="range-btn" data-range="24h" onclick="setRange('24h')">24 год</button>
+            </div>
+
             <!-- Графік рівня заряду -->
             <div class="card">
                 <div class="label">Історія заряду батареї (%)</div>
@@ -367,6 +441,7 @@ HTML_TEMPLATE = """
 
     <script>
         const initialHistory = {{ history_json | safe }};
+        let currentRange = '1h';
 
         const commonOptions = {
             responsive: true,
@@ -457,6 +532,14 @@ HTML_TEMPLATE = """
             }
         });
 
+        function setRange(rangeKey) {
+            currentRange = rangeKey;
+            document.querySelectorAll('.range-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.range === rangeKey);
+            });
+            fetchDashboardData();
+        }
+
         let isFetching = false;
 
         async function fetchDashboardData() {
@@ -464,7 +547,9 @@ HTML_TEMPLATE = """
             isFetching = true;
 
             try {
-                const response = await fetch('/api/data', { cache: 'no-store' });
+                const response = await fetch('/api/data?range=' + encodeURIComponent(currentRange), {
+                    cache: 'no-store'
+                });
                 const payload = await response.json();
 
                 if (!response.ok || payload.error) {
@@ -525,7 +610,7 @@ HTML_TEMPLATE = """
 @app.route("/")
 def index():
     try:
-        snapshot = get_current_snapshot()
+        snapshot = get_current_snapshot("1h")
         return render_template_string(
             HTML_TEMPLATE,
             data=snapshot,
@@ -557,8 +642,11 @@ def index():
 
 @app.route("/api/data")
 def api_data():
+    range_key = request.args.get("range", "1h")
+    if range_key not in RANGES_SECONDS:
+        range_key = "1h"
     try:
-        return jsonify(get_current_snapshot())
+        return jsonify(get_current_snapshot(range_key))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
