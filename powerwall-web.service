@@ -1,0 +1,16 @@
+[Unit]
+Description=Tesla Powerwall Web Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sasha
+Group=sasha
+WorkingDirectory=/home/sasha/powerwall
+ExecStart=/home/sasha/powerwall/.venv/bin/python /home/sasha/powerwall/app-powerwall.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
