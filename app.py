@@ -8,7 +8,6 @@ import pypowerwall
 
 app = Flask(__name__)
 
-# Ініціалізуємо підключення один раз при старті сервера
 # Підключення в режимі TEDAPI до внутрішньої IP шлюзу
 pw = pypowerwall.Powerwall(
     host="192.168.91.1",
@@ -21,12 +20,12 @@ HISTORY_FILE = "/home/sasha/powerwall/history.json"
 MAX_POINTS = 720  # 1 година при інтервалі 5 секунд (720 * 5 сек = 3600 сек)
 history_lock = threading.Lock()
 
-# Словник для перекладу системних назв режимів українською
 MODE_NAMES = {
     "self_consumption": "Власне споживання (Self-Powered)",
     "backup": "Тільки резерв (Backup Only)",
     "autonomous": "Автономний / За тарифом (Time-Based Control)"
 }
+
 
 def load_history():
     if os.path.exists(HISTORY_FILE):
@@ -37,6 +36,7 @@ def load_history():
             return []
     return []
 
+
 def save_history(data):
     try:
         with open(HISTORY_FILE, "w", encoding="utf-8") as f:
@@ -44,7 +44,9 @@ def save_history(data):
     except Exception:
         pass
 
+
 history_data = load_history()
+
 
 def background_collector():
     """Фоновий потік, який кожні 5 секунд записує показники для графіків."""
@@ -82,6 +84,7 @@ def background_collector():
 
         time.sleep(5)
 
+
 # Запускаємо збір історії у фоні при старті програми
 collector_thread = threading.Thread(target=background_collector, daemon=True)
 collector_thread.start()
@@ -92,8 +95,9 @@ HTML_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="refresh" content="15">
+    <meta http-equiv="refresh" content="10">
     <title>Tesla Powerwall — Моніторинг</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -106,7 +110,7 @@ HTML_TEMPLATE = """
         }
         .dashboard {
             width: 100%;
-            max-width: 480px;
+            max-width: 600px;
         }
         h1 {
             font-size: 22px;
@@ -171,6 +175,12 @@ HTML_TEMPLATE = """
             height: 100%;
             background-color: #4caf50;
             transition: width 0.5s ease;
+        }
+        .chart-container {
+            position: relative;
+            height: 210px;
+            width: 100%;
+            margin-top: 10px;
         }
         .error {
             background-color: #3b1818;
@@ -249,21 +259,141 @@ HTML_TEMPLATE = """
                 <div class="label">Режим роботи</div>
                 <div class="value mode">{{ mode }}</div>
             </div>
+
+            <!-- Графік рівня заряду -->
+            <div class="card">
+                <div class="label">Історія заряду батареї (%)</div>
+                <div class="chart-container">
+                    <canvas id="socChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Графік потужності -->
+            <div class="card">
+                <div class="label">Потужність (кВт)</div>
+                <div class="chart-container">
+                    <canvas id="powerChart"></canvas>
+                </div>
+            </div>
         {% endif %}
 
         <div class="footer">
-            Оновлюється автоматично кожні 15 сек.<br>
+            Оновлюється автоматично кожні 10 сек. (крок графіка — 5 сек.)<br>
             <a href="/" class="btn">Оновити зараз</a>
         </div>
     </div>
+
+    {% if not error %}
+    <script>
+        const historyData = {{ history_json | safe }};
+        const labels = historyData.map(item => item.time);
+        const socValues = historyData.map(item => item.level);
+        const loadValues = historyData.map(item => item.load);
+        const siteValues = historyData.map(item => item.site);
+        const batValues = historyData.map(item => item.battery);
+
+        const commonOptions = {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: {
+                legend: { labels: { color: '#ccc', boxWidth: 12, font: { size: 11 } } }
+            },
+            scales: {
+                x: {
+                    ticks: { color: '#888', maxTicksLimit: 8, font: { size: 10 } },
+                    grid: { color: '#2a2a2a' }
+                }
+            }
+        };
+
+        // 1. Графік рівня заряду (%)
+        new Chart(document.getElementById('socChart'), {
+            type: 'line',
+            data: {
+                labels: labels,
+                datasets: [{
+                    label: 'Заряд (%)',
+                    data: socValues,
+                    borderColor: '#4caf50',
+                    backgroundColor: 'rgba(76, 175, 80, 0.15)',
+                    borderWidth: 2,
+                    fill: true,
+                    pointRadius: 0,
+                    tension: 0.2
+                }]
+            },
+            options: {
+                ...commonOptions,
+                plugins: { legend: { display: false } },
+                scales: {
+                    ...commonOptions.scales,
+                    y: {
+                        min: 0,
+                        max: 100,
+                        ticks: { color: '#888', font: { size: 10 } },
+                        grid: { color: '#2a2a2a' }
+                    }
+                }
+            }
+        });
+
+        // 2. Графік потужності (кВт)
+        new Chart(document.getElementById('powerChart'), {
+            type: 'line',
+            data: {
+                labels: labels,
+                datasets: [
+                    {
+                        label: 'Будинок',
+                        data: loadValues,
+                        borderColor: '#ffffff',
+                        borderWidth: 1.5,
+                        pointRadius: 0,
+                        tension: 0.2
+                    },
+                    {
+                        label: 'Мережа',
+                        data: siteValues,
+                        borderColor: '#ff9800',
+                        borderWidth: 1.5,
+                        pointRadius: 0,
+                        tension: 0.2
+                    },
+                    {
+                        label: 'Батарея',
+                        data: batValues,
+                        borderColor: '#42a5f5',
+                        borderWidth: 1.5,
+                        pointRadius: 0,
+                        tension: 0.2
+                    }
+                ]
+            },
+            options: {
+                ...commonOptions,
+                scales: {
+                    ...commonOptions.scales,
+                    y: {
+                        ticks: { color: '#888', font: { size: 10 } },
+                        grid: { color: '#2a2a2a' }
+                    }
+                }
+            }
+        });
+    </script>
+    {% endif %}
 </body>
 </html>
 """
+
 
 def format_kw(watts):
     if watts is None:
         return "—"
     return f"{abs(watts) / 1000:.2f}"
+
 
 @app.route("/")
 def index():
@@ -273,12 +403,10 @@ def index():
         raw_mode = pw.get_mode()
         power_data = pw.power() or {}
 
-        # Значення у ватах
         site_w = power_data.get("site", 0) or 0
         load_w = power_data.get("load", 0) or 0
         bat_w = power_data.get("battery", 0) or 0
 
-        # Статус батареї: у pypowerwall від'ємне значення = заряджання, додатне = розряджання
         if bat_w < -20:
             bat_status = "Заряджається"
             bat_class = "status-blue"
@@ -289,7 +417,6 @@ def index():
             bat_status = "Очікування"
             bat_class = ""
 
-        # Статус мережі: додатне = споживання з мережі, від'ємне = віддача в мережу
         if site_w > 20:
             site_status = "Імпорт із мережі"
             site_class = "status-orange"
@@ -305,6 +432,9 @@ def index():
         reserve_str = f"{round(reserve)}" if reserve is not None else "—"
         mode_str = MODE_NAMES.get(raw_mode, raw_mode or "Невідомо")
 
+        with history_lock:
+            history_json = json.dumps(history_data)
+
         return render_template_string(
             HTML_TEMPLATE,
             level=level_str,
@@ -318,6 +448,7 @@ def index():
             site_kw=format_kw(site_w),
             site_status=site_status,
             site_class=site_class,
+            history_json=history_json,
             error=None
         )
     except Exception as e:
@@ -325,6 +456,7 @@ def index():
             HTML_TEMPLATE,
             error=str(e)
         )
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=False)
