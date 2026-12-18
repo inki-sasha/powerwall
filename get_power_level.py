@@ -26,12 +26,12 @@ pw = pypowerwall.Powerwall(
 #print(pw.grid())        # Grid power in watts
 #print(pw.load())        # Load power in watts
 #print(pw.version())     # Firmware version
-#print(pw.vitals())      # Per-device vitals (PVAC, PVS, TEPOD, PINV, etc.)
+print(pw.vitals())      # Per-device vitals (PVAC, PVS, TEPOD, PINV, etc.)
 #print(pw.strings())     # Solar string data
 #print(pw.alerts())      # Active device alerts
 #print(pw.network_status())  # Gateway Wi-Fi / Ethernet / cellular status and signal strength
 
-pw.set_reserve(50)
+#pw.set_reserve(50)
 
 print(f"Рівень заряду: {pw.level()}%")
 print(f"Поточний режим: {pw.get_mode()}")
