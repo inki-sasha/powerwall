@@ -2,19 +2,27 @@ import json
 import os
 import threading
 import time
+import urllib.parse
+import urllib.request
 from datetime import datetime
 from flask import Flask, jsonify, render_template_string, request
 import pypowerwall
 
 app = Flask(__name__)
 
-# Підключення в режимі TEDAPI до внутрішньої IP шлюзу
+# --- НАЛАШТУВАННЯ ПІДКЛЮЧЕННЯ POWERWALL ---
 pw = pypowerwall.Powerwall(
     host="192.168.91.1",
     password="",
     email="",
     gw_pwd="HLBYDSHMDA"
 )
+
+# --- НАЛАШТУВАННЯ TELEGRAM ---
+TG_BOT_TOKEN = "ВАШ_ТОКЕН_БОТА"   # Отримайте у @BotFather
+TG_CHAT_ID = "ВАШ_CHAT_ID"        # Отримайте у @userinfobot або @getmyid_bot
+LOW_BATTERY_THRESHOLD = 30        # Поріг сповіщення про низький заряд (%)
+# -----------------------------
 
 HISTORY_FILE = "/home/sasha/powerwall/history.json"
 MAX_POINTS = 17280  # 24 години при інтервалі 5 секунд (24 * 3600 / 5)
@@ -27,6 +35,30 @@ RANGES_SECONDS = {
     "6h": 6 * 60 * 60,
     "24h": 24 * 60 * 60
 }
+
+
+def send_telegram(text):
+    """Надсилає повідомлення у Telegram через стандартний urllib без зайвих бібліотек."""
+    if not TG_BOT_TOKEN or TG_BOT_TOKEN == "ВАШ_ТОКЕН_БОТА":
+        return False, "Не вказано TG_BOT_TOKEN у файлі app.py"
+    if not TG_CHAT_ID or TG_CHAT_ID == "ВАШ_CHAT_ID":
+        return False, "Не вказано TG_CHAT_ID у файлі app.py"
+
+    try:
+        url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
+        payload = urllib.parse.urlencode({
+            "chat_id": TG_CHAT_ID,
+            "text": text,
+            "parse_mode": "HTML"
+        }).encode("utf-8")
+
+        req = urllib.request.Request(url, data=payload, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if resp.status == 200:
+                return True, "Надіслано"
+            return False, f"HTTP {resp.status}"
+    except Exception as e:
+        return False, str(e)
 
 
 def load_history():
@@ -79,12 +111,18 @@ def get_filtered_history(range_key="1h"):
 
 
 def background_collector():
-    """Фоновий потік, який кожні 5 секунд записує показники для графіків."""
+    """Фоновий потік: збирає дані кожні 5 сек і відстежує події для Telegram."""
     tick = 0
+    last_grid_online = None     # True = мережа є, False = мережа зникла
+    offline_streak = 0          # Лічильник підтверджень зникнення мережі (антибрязкіт)
+    online_streak = 0           # Лічильник підтверджень відновлення мережі
+    low_bat_alerted = False     # Чи вже надіслано сповіщення про низький заряд
+
     while True:
         try:
             level = pw.level()
             power_data = pw.power() or {}
+            grid_status = pw.grid_status()  # 'UP' або 'DOWN' (або 'SystemGridConnected' / 'SystemIslandedActive')
 
             if level is not None:
                 site_w = power_data.get("site", 0) or 0
@@ -110,6 +148,51 @@ def background_collector():
                     if tick >= 12:
                         save_history(history_data)
                         tick = 0
+
+                # --- ЛОГІКА СПОВІЩЕНЬ TELEGRAM ---
+                # 1. Контроль мережі (2 перевірки поспіль = 10 сек захисту від випадкових збоїв)
+                if grid_status is not None:
+                    gs_str = str(grid_status).upper()
+                    is_online = ("UP" in gs_str) or ("CONNECTED" in gs_str)
+
+                    if last_grid_online is None:
+                        last_grid_online = is_online
+                    elif not is_online and last_grid_online:
+                        offline_streak += 1
+                        online_streak = 0
+                        if offline_streak >= 2:
+                            last_grid_online = False
+                            offline_streak = 0
+                            send_telegram(
+                                f"⚡️ <b>Зникла зовнішня мережа!</b>\n"
+                                f"🔋 Заряд Powerwall: <b>{round(level, 1)}%</b>\n"
+                                f"🏠 Навантаження будинку: <b>{round(abs(load_w)/1000, 2)} кВт</b>"
+                            )
+                    elif is_online and not last_grid_online:
+                        online_streak += 1
+                        offline_streak = 0
+                        if online_streak >= 2:
+                            last_grid_online = True
+                            online_streak = 0
+                            send_telegram(
+                                f"✅ <b>Зовнішню мережу відновлено!</b>\n"
+                                f"🔋 Заряд Powerwall: <b>{round(level, 1)}%</b>"
+                            )
+                    else:
+                        offline_streak = 0
+                        online_streak = 0
+
+                # 2. Контроль низького рівня заряду батареї
+                if level <= LOW_BATTERY_THRESHOLD and not low_bat_alerted:
+                    low_bat_alerted = True
+                    send_telegram(
+                        f"🪫 <b>Низький заряд Powerwall: {round(level, 1)}%</b>\n"
+                        f"🏠 Споживання будинку: <b>{round(abs(load_w)/1000, 2)} кВт</b>"
+                    )
+                elif level >= (LOW_BATTERY_THRESHOLD + 5) and low_bat_alerted:
+                    # Скидаємо прапорець, коли батарея підзарядиться на +5% вище порогу
+                    low_bat_alerted = False
+
         except Exception:
             pass
 
@@ -322,10 +405,14 @@ HTML_TEMPLATE = """
         .live-dot.offline {
             background-color: #d32f2f;
         }
-        .btn {
-            display: inline-block;
+        .btn-row {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
             margin-top: 10px;
-            padding: 8px 16px;
+        }
+        .btn {
+            padding: 8px 14px;
             background: #2c2c2c;
             color: #fff;
             border: none;
@@ -335,6 +422,14 @@ HTML_TEMPLATE = """
         }
         .btn:hover {
             background: #383838;
+        }
+        .tg-msg {
+            margin-top: 8px;
+            font-size: 12px;
+            color: #4caf50;
+        }
+        .tg-msg.err {
+            color: #ef5350;
         }
     </style>
 </head>
@@ -411,8 +506,12 @@ HTML_TEMPLATE = """
 
         <div class="footer">
             <span id="liveDot" class="live-dot"></span>
-            <span id="syncStatus">Живе оновлення кожні 5 сек. • Оновлено о {{ data.updated_at }}</span><br>
-            <button type="button" class="btn" onclick="fetchDashboardData()">Оновити зараз</button>
+            <span id="syncStatus">Живе оновлення кожні 5 сек. • Оновлено о {{ data.updated_at }}</span>
+            <div class="btn-row">
+                <button type="button" class="btn" onclick="fetchDashboardData()">Оновити зараз</button>
+                <button type="button" class="btn" onclick="testTelegram()">Тест Telegram</button>
+            </div>
+            <div id="tgResult" class="tg-msg"></div>
         </div>
     </div>
 
@@ -515,6 +614,26 @@ HTML_TEMPLATE = """
                 btn.classList.toggle('active', btn.dataset.range === rangeKey);
             });
             fetchDashboardData();
+        }
+
+        async function testTelegram() {
+            const statusEl = document.getElementById('tgResult');
+            statusEl.className = 'tg-msg';
+            statusEl.textContent = 'Надсилання тестового повідомлення...';
+
+            try {
+                const resp = await fetch('/api/test-telegram', { method: 'POST' });
+                const res = await resp.json();
+                if (res.ok) {
+                    statusEl.textContent = 'Тестове повідомлення успішно надіслано у Telegram!';
+                } else {
+                    statusEl.className = 'tg-msg err';
+                    statusEl.textContent = 'Помилка Telegram: ' + res.error;
+                }
+            } catch (e) {
+                statusEl.className = 'tg-msg err';
+                statusEl.textContent = 'Помилка запиту: ' + e.message;
+            }
         }
 
         let isFetching = false;
@@ -624,6 +743,23 @@ def api_data():
         return jsonify(get_current_snapshot(range_key))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/test-telegram", methods=["POST"])
+def api_test_telegram():
+    try:
+        level = pw.level()
+        level_txt = f"{round(level, 1)}%" if level is not None else "невідомо"
+        ok, info = send_telegram(
+            f"🔔 <b>Тестове сповіщення Powerwall</b>\n"
+            f"Система моніторингу працює справно.\n"
+            f"🔋 Поточний заряд: <b>{level_txt}</b>"
+        )
+        if ok:
+            return jsonify({"ok": True})
+        return jsonify({"ok": False, "error": info})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
 
 
 if __name__ == "__main__":
