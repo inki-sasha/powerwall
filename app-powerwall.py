@@ -25,7 +25,7 @@ HTML_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="refresh" content="30">
+    <meta http-equiv="refresh" content="15">
     <title>Tesla Powerwall — Моніторинг</title>
     <style>
         body {
@@ -55,22 +55,43 @@ HTML_TEMPLATE = """
             margin-bottom: 16px;
             box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
         }
+        .grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+        .grid .card {
+            margin-bottom: 0;
+            padding: 16px;
+        }
         .label {
-            font-size: 13px;
+            font-size: 12px;
             text-transform: uppercase;
             letter-spacing: 0.8px;
             color: #9e9e9e;
-            margin-bottom: 8px;
+            margin-bottom: 6px;
         }
         .value {
-            font-size: 32px;
+            font-size: 28px;
             font-weight: 700;
             color: #ffffff;
         }
+        .value.small {
+            font-size: 22px;
+        }
         .value.mode {
-            font-size: 20px;
+            font-size: 18px;
             color: #4caf50;
         }
+        .sub-status {
+            font-size: 13px;
+            margin-top: 4px;
+            color: #b0b0b0;
+        }
+        .status-green { color: #4caf50; }
+        .status-orange { color: #ff9800; }
+        .status-blue { color: #42a5f5; }
         .progress-bar {
             width: 100%;
             height: 10px;
@@ -125,13 +146,36 @@ HTML_TEMPLATE = """
                 <div class="label">Рівень заряду</div>
                 <div class="value">{{ level }}%</div>
                 <div class="progress-bar">
-                    <div class="progress-fill" style="width: {{ level }}%;"></div>
+                    <div class="progress-fill" style="width: {{ level_num }}%;"></div>
                 </div>
             </div>
 
-            <div class="card">
-                <div class="label">Ліміт резерву</div>
-                <div class="value">{{ reserve }}%</div>
+            <div class="grid">
+                <div class="card">
+                    <div class="label">Будинок</div>
+                    <div class="value small">{{ load_kw }} кВт</div>
+                    <div class="sub-status">Споживання</div>
+                </div>
+
+                <div class="card">
+                    <div class="label">Батарея</div>
+                    <div class="value small">{{ bat_kw }} кВт</div>
+                    <div class="sub-status {{ bat_class }}">{{ bat_status }}</div>
+                </div>
+            </div>
+
+            <div class="grid">
+                <div class="card">
+                    <div class="label">Мережа</div>
+                    <div class="value small">{{ site_kw }} кВт</div>
+                    <div class="sub-status {{ site_class }}">{{ site_status }}</div>
+                </div>
+
+                <div class="card">
+                    <div class="label">Ліміт резерву</div>
+                    <div class="value small">{{ reserve }}%</div>
+                    <div class="sub-status">Мін. запас</div>
+                </div>
             </div>
 
             <div class="card">
@@ -141,7 +185,7 @@ HTML_TEMPLATE = """
         {% endif %}
 
         <div class="footer">
-            Оновлюється автоматично кожні 30 сек.<br>
+            Оновлюється автоматично кожні 15 сек.<br>
             <a href="/" class="btn">Оновити зараз</a>
         </div>
     </div>
@@ -149,22 +193,64 @@ HTML_TEMPLATE = """
 </html>
 """
 
+def format_kw(watts):
+    if watts is None:
+        return "—"
+    return f"{abs(watts) / 1000:.2f}"
+
 @app.route("/")
 def index():
     try:
         level = pw.level()
         reserve = pw.get_reserve()
         raw_mode = pw.get_mode()
+        power_data = pw.power() or {}
 
-        level_str = f"{round(level, 1)}" if level is not None else "—"
+        # Значення у ватах
+        site_w = power_data.get("site", 0) or 0
+        load_w = power_data.get("load", 0) or 0
+        bat_w = power_data.get("battery", 0) or 0
+
+        # Статус батареї: у pypowerwall від'ємне значення = заряджання, додатне = розряджання
+        if bat_w < -20:
+            bat_status = "Заряджається"
+            bat_class = "status-blue"
+        elif bat_w > 20:
+            bat_status = "Розряджається"
+            bat_class = "status-orange"
+        else:
+            bat_status = "Очікування"
+            bat_class = ""
+
+        # Статус мережі: додатне = споживання з мережі, від'ємне = віддача в мережу
+        if site_w > 20:
+            site_status = "Імпорт із мережі"
+            site_class = "status-orange"
+        elif site_w < -20:
+            site_status = "Експорт у мережу"
+            site_class = "status-green"
+        else:
+            site_status = "Не використовується"
+            site_class = ""
+
+        level_num = round(level, 1) if level is not None else 0
+        level_str = f"{level_num}" if level is not None else "—"
         reserve_str = f"{round(reserve)}" if reserve is not None else "—"
         mode_str = MODE_NAMES.get(raw_mode, raw_mode or "Невідомо")
 
         return render_template_string(
             HTML_TEMPLATE,
             level=level_str,
+            level_num=level_num,
             reserve=reserve_str,
             mode=mode_str,
+            load_kw=format_kw(load_w),
+            bat_kw=format_kw(bat_w),
+            bat_status=bat_status,
+            bat_class=bat_class,
+            site_kw=format_kw(site_w),
+            site_status=site_status,
+            site_class=site_class,
             error=None
         )
     except Exception as e:
