@@ -21,7 +21,7 @@ pw = pypowerwall.Powerwall(
 # --- НАЛАШТУВАННЯ TELEGRAM ---
 TG_BOT_TOKEN = "ВАШ_ТОКЕН_БОТА"   # Отримайте у @BotFather
 TG_CHAT_ID = "ВАШ_CHAT_ID"        # Отримайте у @userinfobot або @getmyid_bot
-LOW_BATTERY_THRESHOLD = 30        # Поріг сповіщення про низький заряд (%)
+LOW_BATTERY_THRESHOLD = 20        # Поріг сповіщення про низький заряд (%)
 # -----------------------------
 
 HISTORY_FILE = "/home/sasha/powerwall/history.json"
