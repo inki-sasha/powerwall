@@ -20,12 +20,6 @@ HISTORY_FILE = "/home/sasha/powerwall/history.json"
 MAX_POINTS = 17280  # 24 години при інтервалі 5 секунд (24 * 3600 / 5)
 history_lock = threading.Lock()
 
-MODE_NAMES = {
-    "self_consumption": "Власне споживання (Self-Powered)",
-    "backup": "Тільки резерв (Backup Only)",
-    "autonomous": "Автономний / За тарифом (Time-Based Control)"
-}
-
 # Доступні періоди відображення у секундах
 RANGES_SECONDS = {
     "15m": 15 * 60,
@@ -65,17 +59,14 @@ def get_filtered_history(range_key="1h"):
     cutoff_ts = time.time() - seconds
 
     with history_lock:
-        # Відбираємо точки за потрібний часовий відрізок
         filtered = [
             p for p in history_data
             if p.get("ts", 0) >= cutoff_ts
         ]
-        # Якщо старі записи без поля ts, беремо останні N точок
         if not filtered and history_data:
             fallback_count = min(len(history_data), seconds // 5)
             filtered = history_data[-fallback_count:]
 
-    # Обмежуємо кількість точок на графіку до ~360 для плавної отрисовки на 6г/24г
     max_chart_points = 360
     if len(filtered) > max_chart_points:
         step = len(filtered) / max_chart_points
@@ -115,7 +106,6 @@ def background_collector():
                     if len(history_data) > MAX_POINTS:
                         del history_data[0]
 
-                    # Зберігаємо файл на диск раз на хвилину (кожні 12 циклів по 5 сек)
                     tick += 1
                     if tick >= 12:
                         save_history(history_data)
@@ -126,7 +116,6 @@ def background_collector():
         time.sleep(5)
 
 
-# Запускаємо збір історії у фоні при старті програми
 collector_thread = threading.Thread(target=background_collector, daemon=True)
 collector_thread.start()
 
@@ -140,7 +129,6 @@ def format_kw(watts):
 def get_current_snapshot(range_key="1h"):
     level = pw.level()
     reserve = pw.get_reserve()
-    raw_mode = pw.get_mode()
     power_data = pw.power() or {}
 
     site_w = power_data.get("site", 0) or 0
@@ -170,13 +158,11 @@ def get_current_snapshot(range_key="1h"):
     level_num = round(level, 1) if level is not None else 0
     level_str = f"{level_num}" if level is not None else "—"
     reserve_str = f"{round(reserve)}" if reserve is not None else "—"
-    mode_str = MODE_NAMES.get(raw_mode, raw_mode or "Невідомо")
 
     return {
         "level": level_str,
         "level_num": level_num,
         "reserve": reserve_str,
-        "mode": mode_str,
         "load_kw": format_kw(load_w),
         "bat_kw": format_kw(bat_w),
         "bat_status": bat_status,
@@ -249,10 +235,6 @@ HTML_TEMPLATE = """
         }
         .value.small {
             font-size: 22px;
-        }
-        .value.mode {
-            font-size: 18px;
-            color: #4caf50;
         }
         .sub-status {
             font-size: 13px;
@@ -400,11 +382,6 @@ HTML_TEMPLATE = """
                     <div class="value small" id="reserveVal">{{ data.reserve }}%</div>
                     <div class="sub-status">Мін. запас</div>
                 </div>
-            </div>
-
-            <div class="card">
-                <div class="label">Режим роботи</div>
-                <div class="value mode" id="modeVal">{{ data.mode }}</div>
             </div>
 
             <!-- Перемикач періоду історії -->
@@ -575,7 +552,6 @@ HTML_TEMPLATE = """
                 siteStatusEl.className = 'sub-status ' + payload.site_class;
 
                 document.getElementById('reserveVal').textContent = payload.reserve + '%';
-                document.getElementById('modeVal').textContent = payload.mode;
                 document.getElementById('syncStatus').textContent =
                     'Живе оновлення кожні 5 сек. • Оновлено о ' + payload.updated_at;
 
@@ -622,7 +598,6 @@ def index():
             "level": "—",
             "level_num": 0,
             "reserve": "—",
-            "mode": "Невідомо",
             "load_kw": "—",
             "bat_kw": "—",
             "bat_status": "",
