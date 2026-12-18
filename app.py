@@ -61,6 +61,48 @@ def send_telegram(text):
         return False, str(e)
 
 
+def get_phase_voltages():
+    """Отримує вхідну напругу по трьох фазах (L1, L2, L3) з TESYNC (METER_X / ISLAND_VL*N_Main)."""
+    v1, v2, v3 = None, None, None
+
+    try:
+        vitals = pw.vitals() or {}
+        if isinstance(vitals, str):
+            vitals = json.loads(vitals)
+
+        for key, val in vitals.items():
+            if not isinstance(val, dict):
+                continue
+            if "TESYNC" in key or "METER_X_VL1N" in val or "ISLAND_VL1N_Main" in val:
+                v1 = val.get("METER_X_VL1N") if val.get("METER_X_VL1N") is not None else val.get("ISLAND_VL1N_Main")
+                v2 = val.get("METER_X_VL2N") if val.get("METER_X_VL2N") is not None else val.get("ISLAND_VL2N_Main")
+                v3 = val.get("METER_X_VL3N") if val.get("METER_X_VL3N") is not None else val.get("ISLAND_VL3N_Main")
+                break
+    except Exception:
+        pass
+
+    def fmt_v(val):
+        if val is None:
+            return None
+        try:
+            return round(float(val), 1)
+        except (TypeError, ValueError):
+            return None
+
+    return fmt_v(v1), fmt_v(v2), fmt_v(v3)
+
+
+def voltage_status_class(v):
+    """Підсвічування напруги: норма (207-253 В), відхилення або відсутність."""
+    if v is None:
+        return ""
+    if v < 180:
+        return "status-red"
+    if v < 207 or v > 253:
+        return "status-orange"
+    return "status-green"
+
+
 def load_history():
     if os.path.exists(HISTORY_FILE):
         try:
@@ -113,10 +155,10 @@ def get_filtered_history(range_key="1h"):
 def background_collector():
     """Фоновий потік: збирає дані кожні 5 сек і відстежує події для Telegram."""
     tick = 0
-    last_grid_online = None     # True = мережа є, False = мережа зникла
-    offline_streak = 0          # Лічильник підтверджень зникнення мережі (антибрязкіт)
-    online_streak = 0           # Лічильник підтверджень відновлення мережі
-    low_bat_alerted = False     # Чи вже надіслано сповіщення про низький заряд
+    last_grid_online = None
+    offline_streak = 0
+    online_streak = 0
+    low_bat_alerted = False
 
     while True:
         try:
@@ -150,7 +192,6 @@ def background_collector():
                         tick = 0
 
                 # --- ЛОГІКА СПОВІЩЕНЬ TELEGRAM ---
-                # 1. Контроль мережі (2 перевірки поспіль = 10 сек захисту від випадкових збоїв)
                 if grid_status is not None:
                     gs_str = str(grid_status).upper()
                     is_online = ("UP" in gs_str) or ("CONNECTED" in gs_str)
@@ -182,7 +223,6 @@ def background_collector():
                         offline_streak = 0
                         online_streak = 0
 
-                # 2. Контроль низького рівня заряду батареї
                 if level <= LOW_BATTERY_THRESHOLD and not low_bat_alerted:
                     low_bat_alerted = True
                     send_telegram(
@@ -212,6 +252,7 @@ def get_current_snapshot(range_key="1h"):
     level = pw.level()
     reserve = pw.get_reserve()
     power_data = pw.power() or {}
+    v1, v2, v3 = get_phase_voltages()
 
     site_w = power_data.get("site", 0) or 0
     load_w = power_data.get("load", 0) or 0
@@ -252,6 +293,12 @@ def get_current_snapshot(range_key="1h"):
         "site_kw": format_kw(site_w),
         "site_status": site_status,
         "site_class": site_class,
+        "v_l1": f"{v1}" if v1 is not None else "—",
+        "v_l2": f"{v2}" if v2 is not None else "—",
+        "v_l3": f"{v3}" if v3 is not None else "—",
+        "v_l1_class": voltage_status_class(v1),
+        "v_l2_class": voltage_status_class(v2),
+        "v_l3_class": voltage_status_class(v3),
         "history": get_filtered_history(range_key),
         "updated_at": datetime.now().strftime("%H:%M:%S")
     }
@@ -266,6 +313,9 @@ HTML_TEMPLATE = """
     <title>Tesla Powerwall — Моніторинг</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
+        * {
+            box-sizing: border-box;
+        }
         body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             background-color: #121212;
@@ -277,14 +327,32 @@ HTML_TEMPLATE = """
         }
         .dashboard {
             width: 100%;
-            max-width: 600px;
+            max-width: 1180px;
         }
         h1 {
             font-size: 22px;
             font-weight: 600;
+            margin-top: 0;
             margin-bottom: 20px;
             text-align: center;
             color: #e0e0e0;
+        }
+        .layout-columns {
+            display: grid;
+            grid-template-columns: minmax(320px, 440px) 1fr;
+            gap: 20px;
+            align-items: start;
+        }
+        .col-left, .col-right {
+            min-width: 0;
+        }
+        @media (max-width: 860px) {
+            .layout-columns {
+                grid-template-columns: 1fr;
+            }
+            .dashboard {
+                max-width: 600px;
+            }
         }
         .card {
             background-color: #1e1e1e;
@@ -292,6 +360,10 @@ HTML_TEMPLATE = """
             padding: 20px;
             margin-bottom: 16px;
             box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+        }
+        .col-left > .card:last-child,
+        .col-right > .card:last-child {
+            margin-bottom: 0;
         }
         .grid {
             display: grid;
@@ -302,6 +374,29 @@ HTML_TEMPLATE = """
         .grid .card {
             margin-bottom: 0;
             padding: 16px;
+        }
+        .phases-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+            margin-top: 8px;
+        }
+        .phase-box {
+            background-color: #252525;
+            border-radius: 10px;
+            padding: 10px 8px;
+            text-align: center;
+        }
+        .phase-name {
+            font-size: 11px;
+            color: #9e9e9e;
+            margin-bottom: 4px;
+            font-weight: 600;
+        }
+        .phase-val {
+            font-size: 19px;
+            font-weight: 700;
+            color: #ffffff;
         }
         .label {
             font-size: 12px;
@@ -326,6 +421,7 @@ HTML_TEMPLATE = """
         .status-green { color: #4caf50; }
         .status-orange { color: #ff9800; }
         .status-blue { color: #42a5f5; }
+        .status-red { color: #ef5350; }
         .progress-bar {
             width: 100%;
             height: 10px;
@@ -369,7 +465,7 @@ HTML_TEMPLATE = """
         }
         .chart-container {
             position: relative;
-            height: 210px;
+            height: 220px;
             width: 100%;
             margin-top: 10px;
         }
@@ -429,64 +525,86 @@ HTML_TEMPLATE = """
             <span id="errorText">{{ error or '' }}</span>
         </div>
 
-        <div id="mainContent" class="{{ 'hidden' if error else '' }}">
-            <div class="card">
-                <div class="label">Рівень заряду</div>
-                <div class="value" id="levelVal">{{ data.level }}%</div>
-                <div class="progress-bar">
-                    <div class="progress-fill" id="levelBar" style="width: {{ data.level_num }}%;"></div>
-                </div>
-            </div>
-
-            <div class="grid">
+        <div id="mainContent" class="layout-columns {{ 'hidden' if error else '' }}">
+            <!-- ЛІВА КОЛОНКА: поточні показники та напруга фаз -->
+            <div class="col-left">
                 <div class="card">
-                    <div class="label">Будинок</div>
-                    <div class="value small" id="loadVal">{{ data.load_kw }} кВт</div>
-                    <div class="sub-status">Споживання</div>
+                    <div class="label">Рівень заряду</div>
+                    <div class="value" id="levelVal">{{ data.level }}%</div>
+                    <div class="progress-bar">
+                        <div class="progress-fill" id="levelBar" style="width: {{ data.level_num }}%;"></div>
+                    </div>
+                </div>
+
+                <div class="grid">
+                    <div class="card">
+                        <div class="label">Будинок</div>
+                        <div class="value small" id="loadVal">{{ data.load_kw }} кВт</div>
+                        <div class="sub-status">Споживання</div>
+                    </div>
+
+                    <div class="card">
+                        <div class="label">Батарея</div>
+                        <div class="value small" id="batVal">{{ data.bat_kw }} кВт</div>
+                        <div class="sub-status {{ data.bat_class }}" id="batStatus">{{ data.bat_status }}</div>
+                    </div>
+                </div>
+
+                <div class="grid">
+                    <div class="card">
+                        <div class="label">Мережа</div>
+                        <div class="value small" id="siteVal">{{ data.site_kw }} кВт</div>
+                        <div class="sub-status {{ data.site_class }}" id="siteStatus">{{ data.site_status }}</div>
+                    </div>
+
+                    <div class="card">
+                        <div class="label">Ліміт резерву</div>
+                        <div class="value small" id="reserveVal">{{ data.reserve }}%</div>
+                        <div class="sub-status">Мін. запас</div>
+                    </div>
+                </div>
+
+                <!-- Вхідна напруга по трьох фазах шлюзу -->
+                <div class="card">
+                    <div class="label">Вхідна напруга мережі (фази шлюзу)</div>
+                    <div class="phases-grid">
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L1</div>
+                            <div class="phase-val {{ data.v_l1_class }}" id="vL1Val">{{ data.v_l1 }} В</div>
+                        </div>
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L2</div>
+                            <div class="phase-val {{ data.v_l2_class }}" id="vL2Val">{{ data.v_l2 }} В</div>
+                        </div>
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L3</div>
+                            <div class="phase-val {{ data.v_l3_class }}" id="vL3Val">{{ data.v_l3 }} В</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ПРАВА КОЛОНКА: перемикач періоду та графіки -->
+            <div class="col-right">
+                <div class="range-switcher">
+                    <button type="button" class="range-btn" data-range="15m" onclick="setRange('15m')">15 хв</button>
+                    <button type="button" class="range-btn active" data-range="1h" onclick="setRange('1h')">1 год</button>
+                    <button type="button" class="range-btn" data-range="6h" onclick="setRange('6h')">6 год</button>
+                    <button type="button" class="range-btn" data-range="24h" onclick="setRange('24h')">24 год</button>
                 </div>
 
                 <div class="card">
-                    <div class="label">Батарея</div>
-                    <div class="value small" id="batVal">{{ data.bat_kw }} кВт</div>
-                    <div class="sub-status {{ data.bat_class }}" id="batStatus">{{ data.bat_status }}</div>
-                </div>
-            </div>
-
-            <div class="grid">
-                <div class="card">
-                    <div class="label">Мережа</div>
-                    <div class="value small" id="siteVal">{{ data.site_kw }} кВт</div>
-                    <div class="sub-status {{ data.site_class }}" id="siteStatus">{{ data.site_status }}</div>
+                    <div class="label">Історія заряду батареї (%)</div>
+                    <div class="chart-container">
+                        <canvas id="socChart"></canvas>
+                    </div>
                 </div>
 
                 <div class="card">
-                    <div class="label">Ліміт резерву</div>
-                    <div class="value small" id="reserveVal">{{ data.reserve }}%</div>
-                    <div class="sub-status">Мін. запас</div>
-                </div>
-            </div>
-
-            <!-- Перемикач періоду історії -->
-            <div class="range-switcher">
-                <button type="button" class="range-btn" data-range="15m" onclick="setRange('15m')">15 хв</button>
-                <button type="button" class="range-btn active" data-range="1h" onclick="setRange('1h')">1 год</button>
-                <button type="button" class="range-btn" data-range="6h" onclick="setRange('6h')">6 год</button>
-                <button type="button" class="range-btn" data-range="24h" onclick="setRange('24h')">24 год</button>
-            </div>
-
-            <!-- Графік рівня заряду -->
-            <div class="card">
-                <div class="label">Історія заряду батареї (%)</div>
-                <div class="chart-container">
-                    <canvas id="socChart"></canvas>
-                </div>
-            </div>
-
-            <!-- Графік потужності -->
-            <div class="card">
-                <div class="label">Потужність (кВт)</div>
-                <div class="chart-container">
-                    <canvas id="powerChart"></canvas>
+                    <div class="label">Потужність (кВт)</div>
+                    <div class="chart-container">
+                        <canvas id="powerChart"></canvas>
+                    </div>
                 </div>
             </div>
         </div>
@@ -634,6 +752,19 @@ HTML_TEMPLATE = """
                 siteStatusEl.className = 'sub-status ' + payload.site_class;
 
                 document.getElementById('reserveVal').textContent = payload.reserve + '%';
+
+                const vL1El = document.getElementById('vL1Val');
+                vL1El.textContent = payload.v_l1 + ' В';
+                vL1El.className = 'phase-val ' + payload.v_l1_class;
+
+                const vL2El = document.getElementById('vL2Val');
+                vL2El.textContent = payload.v_l2 + ' В';
+                vL2El.className = 'phase-val ' + payload.v_l2_class;
+
+                const vL3El = document.getElementById('vL3Val');
+                vL3El.textContent = payload.v_l3 + ' В';
+                vL3El.className = 'phase-val ' + payload.v_l3_class;
+
                 document.getElementById('syncStatus').textContent =
                     'Живе оновлення кожні 5 сек. • Оновлено о ' + payload.updated_at;
 
@@ -687,6 +818,12 @@ def index():
             "site_kw": "—",
             "site_status": "",
             "site_class": "",
+            "v_l1": "—",
+            "v_l2": "—",
+            "v_l3": "—",
+            "v_l1_class": "",
+            "v_l2_class": "",
+            "v_l3_class": "",
             "updated_at": datetime.now().strftime("%H:%M:%S")
         }
         return render_template_string(
