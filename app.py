@@ -122,7 +122,7 @@ def background_collector():
         try:
             level = pw.level()
             power_data = pw.power() or {}
-            grid_status = pw.grid_status()  # 'UP' або 'DOWN' (або 'SystemGridConnected' / 'SystemIslandedActive')
+            grid_status = pw.grid_status()
 
             if level is not None:
                 site_w = power_data.get("site", 0) or 0
@@ -190,7 +190,6 @@ def background_collector():
                         f"🏠 Споживання будинку: <b>{round(abs(load_w)/1000, 2)} кВт</b>"
                     )
                 elif level >= (LOW_BATTERY_THRESHOLD + 5) and low_bat_alerted:
-                    # Скидаємо прапорець, коли батарея підзарядиться на +5% вище порогу
                     low_bat_alerted = False
 
         except Exception:
@@ -405,14 +404,10 @@ HTML_TEMPLATE = """
         .live-dot.offline {
             background-color: #d32f2f;
         }
-        .btn-row {
-            display: flex;
-            justify-content: center;
-            gap: 8px;
-            margin-top: 10px;
-        }
         .btn {
-            padding: 8px 14px;
+            display: inline-block;
+            margin-top: 10px;
+            padding: 8px 16px;
             background: #2c2c2c;
             color: #fff;
             border: none;
@@ -422,14 +417,6 @@ HTML_TEMPLATE = """
         }
         .btn:hover {
             background: #383838;
-        }
-        .tg-msg {
-            margin-top: 8px;
-            font-size: 12px;
-            color: #4caf50;
-        }
-        .tg-msg.err {
-            color: #ef5350;
         }
     </style>
 </head>
@@ -506,12 +493,8 @@ HTML_TEMPLATE = """
 
         <div class="footer">
             <span id="liveDot" class="live-dot"></span>
-            <span id="syncStatus">Живе оновлення кожні 5 сек. • Оновлено о {{ data.updated_at }}</span>
-            <div class="btn-row">
-                <button type="button" class="btn" onclick="fetchDashboardData()">Оновити зараз</button>
-                <button type="button" class="btn" onclick="testTelegram()">Тест Telegram</button>
-            </div>
-            <div id="tgResult" class="tg-msg"></div>
+            <span id="syncStatus">Живе оновлення кожні 5 сек. • Оновлено о {{ data.updated_at }}</span><br>
+            <button type="button" class="btn" onclick="fetchDashboardData()">Оновити зараз</button>
         </div>
     </div>
 
@@ -614,26 +597,6 @@ HTML_TEMPLATE = """
                 btn.classList.toggle('active', btn.dataset.range === rangeKey);
             });
             fetchDashboardData();
-        }
-
-        async function testTelegram() {
-            const statusEl = document.getElementById('tgResult');
-            statusEl.className = 'tg-msg';
-            statusEl.textContent = 'Надсилання тестового повідомлення...';
-
-            try {
-                const resp = await fetch('/api/test-telegram', { method: 'POST' });
-                const res = await resp.json();
-                if (res.ok) {
-                    statusEl.textContent = 'Тестове повідомлення успішно надіслано у Telegram!';
-                } else {
-                    statusEl.className = 'tg-msg err';
-                    statusEl.textContent = 'Помилка Telegram: ' + res.error;
-                }
-            } catch (e) {
-                statusEl.className = 'tg-msg err';
-                statusEl.textContent = 'Помилка запиту: ' + e.message;
-            }
         }
 
         let isFetching = false;
@@ -743,23 +706,6 @@ def api_data():
         return jsonify(get_current_snapshot(range_key))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
-
-
-@app.route("/api/test-telegram", methods=["POST"])
-def api_test_telegram():
-    try:
-        level = pw.level()
-        level_txt = f"{round(level, 1)}%" if level is not None else "невідомо"
-        ok, info = send_telegram(
-            f"🔔 <b>Тестове сповіщення Powerwall</b>\n"
-            f"Система моніторингу працює справно.\n"
-            f"🔋 Поточний заряд: <b>{level_txt}</b>"
-        )
-        if ok:
-            return jsonify({"ok": True})
-        return jsonify({"ok": False, "error": info})
-    except Exception as e:
-        return jsonify({"ok": False, "error": str(e)})
 
 
 if __name__ == "__main__":
