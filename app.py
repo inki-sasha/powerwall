@@ -3,7 +3,7 @@ import os
 import threading
 import time
 from datetime import datetime
-from flask import Flask, render_template_string
+from flask import Flask, jsonify, render_template_string
 import pypowerwall
 
 app = Flask(__name__)
@@ -89,13 +89,74 @@ def background_collector():
 collector_thread = threading.Thread(target=background_collector, daemon=True)
 collector_thread.start()
 
+
+def format_kw(watts):
+    if watts is None:
+        return "—"
+    return f"{abs(watts) / 1000:.2f}"
+
+
+def get_current_snapshot():
+    level = pw.level()
+    reserve = pw.get_reserve()
+    raw_mode = pw.get_mode()
+    power_data = pw.power() or {}
+
+    site_w = power_data.get("site", 0) or 0
+    load_w = power_data.get("load", 0) or 0
+    bat_w = power_data.get("battery", 0) or 0
+
+    if bat_w < -20:
+        bat_status = "Заряджається"
+        bat_class = "status-blue"
+    elif bat_w > 20:
+        bat_status = "Розряджається"
+        bat_class = "status-orange"
+    else:
+        bat_status = "Очікування"
+        bat_class = ""
+
+    if site_w > 20:
+        site_status = "Імпорт із мережі"
+        site_class = "status-orange"
+    elif site_w < -20:
+        site_status = "Експорт у мережу"
+        site_class = "status-green"
+    else:
+        site_status = "Не використовується"
+        site_class = ""
+
+    level_num = round(level, 1) if level is not None else 0
+    level_str = f"{level_num}" if level is not None else "—"
+    reserve_str = f"{round(reserve)}" if reserve is not None else "—"
+    mode_str = MODE_NAMES.get(raw_mode, raw_mode or "Невідомо")
+
+    with history_lock:
+        hist_copy = list(history_data)
+
+    return {
+        "level": level_str,
+        "level_num": level_num,
+        "reserve": reserve_str,
+        "mode": mode_str,
+        "load_kw": format_kw(load_w),
+        "bat_kw": format_kw(bat_w),
+        "bat_status": bat_status,
+        "bat_class": bat_class,
+        "site_kw": format_kw(site_w),
+        "site_status": site_status,
+        "site_class": site_class,
+        "history": hist_copy,
+        "updated_at": datetime.now().strftime("%H:%M:%S")
+    }
+
+
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="uk">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="refresh" content="10">
     <title>Tesla Powerwall — Моніторинг</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
@@ -190,6 +251,10 @@ HTML_TEMPLATE = """
             border-radius: 12px;
             font-size: 14px;
             line-height: 1.5;
+            margin-bottom: 16px;
+        }
+        .hidden {
+            display: none;
         }
         .footer {
             text-align: center;
@@ -197,15 +262,31 @@ HTML_TEMPLATE = """
             color: #666;
             margin-top: 20px;
         }
+        .live-dot {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            background-color: #4caf50;
+            border-radius: 50%;
+            margin-right: 6px;
+            vertical-align: middle;
+        }
+        .live-dot.offline {
+            background-color: #d32f2f;
+        }
         .btn {
             display: inline-block;
             margin-top: 10px;
             padding: 8px 16px;
             background: #2c2c2c;
             color: #fff;
-            text-decoration: none;
+            border: none;
             border-radius: 8px;
             font-size: 13px;
+            cursor: pointer;
+        }
+        .btn:hover {
+            background: #383838;
         }
     </style>
 </head>
@@ -213,51 +294,51 @@ HTML_TEMPLATE = """
     <div class="dashboard">
         <h1>Tesla Powerwall</h1>
 
-        {% if error %}
-            <div class="error">
-                <strong>Помилка отримання даних:</strong><br>
-                {{ error }}
-            </div>
-        {% else %}
+        <div id="errorBox" class="error {{ '' if error else 'hidden' }}">
+            <strong>Помилка отримання даних:</strong><br>
+            <span id="errorText">{{ error or '' }}</span>
+        </div>
+
+        <div id="mainContent" class="{{ 'hidden' if error else '' }}">
             <div class="card">
                 <div class="label">Рівень заряду</div>
-                <div class="value">{{ level }}%</div>
+                <div class="value" id="levelVal">{{ data.level }}%</div>
                 <div class="progress-bar">
-                    <div class="progress-fill" style="width: {{ level_num }}%;"></div>
+                    <div class="progress-fill" id="levelBar" style="width: {{ data.level_num }}%;"></div>
                 </div>
             </div>
 
             <div class="grid">
                 <div class="card">
                     <div class="label">Будинок</div>
-                    <div class="value small">{{ load_kw }} кВт</div>
+                    <div class="value small" id="loadVal">{{ data.load_kw }} кВт</div>
                     <div class="sub-status">Споживання</div>
                 </div>
 
                 <div class="card">
                     <div class="label">Батарея</div>
-                    <div class="value small">{{ bat_kw }} кВт</div>
-                    <div class="sub-status {{ bat_class }}">{{ bat_status }}</div>
+                    <div class="value small" id="batVal">{{ data.bat_kw }} кВт</div>
+                    <div class="sub-status {{ data.bat_class }}" id="batStatus">{{ data.bat_status }}</div>
                 </div>
             </div>
 
             <div class="grid">
                 <div class="card">
                     <div class="label">Мережа</div>
-                    <div class="value small">{{ site_kw }} кВт</div>
-                    <div class="sub-status {{ site_class }}">{{ site_status }}</div>
+                    <div class="value small" id="siteVal">{{ data.site_kw }} кВт</div>
+                    <div class="sub-status {{ data.site_class }}" id="siteStatus">{{ data.site_status }}</div>
                 </div>
 
                 <div class="card">
                     <div class="label">Ліміт резерву</div>
-                    <div class="value small">{{ reserve }}%</div>
+                    <div class="value small" id="reserveVal">{{ data.reserve }}%</div>
                     <div class="sub-status">Мін. запас</div>
                 </div>
             </div>
 
             <div class="card">
                 <div class="label">Режим роботи</div>
-                <div class="value mode">{{ mode }}</div>
+                <div class="value mode" id="modeVal">{{ data.mode }}</div>
             </div>
 
             <!-- Графік рівня заряду -->
@@ -275,27 +356,22 @@ HTML_TEMPLATE = """
                     <canvas id="powerChart"></canvas>
                 </div>
             </div>
-        {% endif %}
+        </div>
 
         <div class="footer">
-            Оновлюється автоматично кожні 10 сек. (крок графіка — 5 сек.)<br>
-            <a href="/" class="btn">Оновити зараз</a>
+            <span id="liveDot" class="live-dot"></span>
+            <span id="syncStatus">Живе оновлення кожні 5 сек. • Оновлено о {{ data.updated_at }}</span><br>
+            <button type="button" class="btn" onclick="fetchDashboardData()">Оновити зараз</button>
         </div>
     </div>
 
-    {% if not error %}
     <script>
-        const historyData = {{ history_json | safe }};
-        const labels = historyData.map(item => item.time);
-        const socValues = historyData.map(item => item.level);
-        const loadValues = historyData.map(item => item.load);
-        const siteValues = historyData.map(item => item.site);
-        const batValues = historyData.map(item => item.battery);
+        const initialHistory = {{ history_json | safe }};
 
         const commonOptions = {
             responsive: true,
             maintainAspectRatio: false,
-            animation: false,
+            animation: { duration: 350 },
             interaction: { mode: 'index', intersect: false },
             plugins: {
                 legend: { labels: { color: '#ccc', boxWidth: 12, font: { size: 11 } } }
@@ -308,14 +384,13 @@ HTML_TEMPLATE = """
             }
         };
 
-        // 1. Графік рівня заряду (%)
-        new Chart(document.getElementById('socChart'), {
+        const socChart = new Chart(document.getElementById('socChart'), {
             type: 'line',
             data: {
-                labels: labels,
+                labels: initialHistory.map(i => i.time),
                 datasets: [{
                     label: 'Заряд (%)',
-                    data: socValues,
+                    data: initialHistory.map(i => i.level),
                     borderColor: '#4caf50',
                     backgroundColor: 'rgba(76, 175, 80, 0.15)',
                     borderWidth: 2,
@@ -339,15 +414,14 @@ HTML_TEMPLATE = """
             }
         });
 
-        // 2. Графік потужності (кВт)
-        new Chart(document.getElementById('powerChart'), {
+        const powerChart = new Chart(document.getElementById('powerChart'), {
             type: 'line',
             data: {
-                labels: labels,
+                labels: initialHistory.map(i => i.time),
                 datasets: [
                     {
                         label: 'Будинок',
-                        data: loadValues,
+                        data: initialHistory.map(i => i.load),
                         borderColor: '#ffffff',
                         borderWidth: 1.5,
                         pointRadius: 0,
@@ -355,7 +429,7 @@ HTML_TEMPLATE = """
                     },
                     {
                         label: 'Мережа',
-                        data: siteValues,
+                        data: initialHistory.map(i => i.site),
                         borderColor: '#ff9800',
                         borderWidth: 1.5,
                         pointRadius: 0,
@@ -363,7 +437,7 @@ HTML_TEMPLATE = """
                     },
                     {
                         label: 'Батарея',
-                        data: batValues,
+                        data: initialHistory.map(i => i.battery),
                         borderColor: '#42a5f5',
                         borderWidth: 1.5,
                         pointRadius: 0,
@@ -382,80 +456,111 @@ HTML_TEMPLATE = """
                 }
             }
         });
+
+        let isFetching = false;
+
+        async function fetchDashboardData() {
+            if (isFetching) return;
+            isFetching = true;
+
+            try {
+                const response = await fetch('/api/data', { cache: 'no-store' });
+                const payload = await response.json();
+
+                if (!response.ok || payload.error) {
+                    throw new Error(payload.error || 'Помилка відповіді сервера');
+                }
+
+                document.getElementById('errorBox').classList.add('hidden');
+                document.getElementById('mainContent').classList.remove('hidden');
+                document.getElementById('liveDot').classList.remove('offline');
+
+                document.getElementById('levelVal').textContent = payload.level + '%';
+                document.getElementById('levelBar').style.width = payload.level_num + '%';
+                document.getElementById('loadVal').textContent = payload.load_kw + ' кВт';
+                document.getElementById('batVal').textContent = payload.bat_kw + ' кВт';
+
+                const batStatusEl = document.getElementById('batStatus');
+                batStatusEl.textContent = payload.bat_status;
+                batStatusEl.className = 'sub-status ' + payload.bat_class;
+
+                document.getElementById('siteVal').textContent = payload.site_kw + ' кВт';
+                const siteStatusEl = document.getElementById('siteStatus');
+                siteStatusEl.textContent = payload.site_status;
+                siteStatusEl.className = 'sub-status ' + payload.site_class;
+
+                document.getElementById('reserveVal').textContent = payload.reserve + '%';
+                document.getElementById('modeVal').textContent = payload.mode;
+                document.getElementById('syncStatus').textContent =
+                    'Живе оновлення кожні 5 сек. • Оновлено о ' + payload.updated_at;
+
+                const hist = payload.history || [];
+                const labels = hist.map(i => i.time);
+
+                socChart.data.labels = labels;
+                socChart.data.datasets[0].data = hist.map(i => i.level);
+                socChart.update('none');
+
+                powerChart.data.labels = labels;
+                powerChart.data.datasets[0].data = hist.map(i => i.load);
+                powerChart.data.datasets[1].data = hist.map(i => i.site);
+                powerChart.data.datasets[2].data = hist.map(i => i.battery);
+                powerChart.update('none');
+            } catch (err) {
+                document.getElementById('liveDot').classList.add('offline');
+                document.getElementById('errorText').textContent = err.message;
+                document.getElementById('errorBox').classList.remove('hidden');
+            } finally {
+                isFetching = false;
+            }
+        }
+
+        setInterval(fetchDashboardData, 5000);
     </script>
-    {% endif %}
 </body>
 </html>
 """
 
 
-def format_kw(watts):
-    if watts is None:
-        return "—"
-    return f"{abs(watts) / 1000:.2f}"
-
-
 @app.route("/")
 def index():
     try:
-        level = pw.level()
-        reserve = pw.get_reserve()
-        raw_mode = pw.get_mode()
-        power_data = pw.power() or {}
-
-        site_w = power_data.get("site", 0) or 0
-        load_w = power_data.get("load", 0) or 0
-        bat_w = power_data.get("battery", 0) or 0
-
-        if bat_w < -20:
-            bat_status = "Заряджається"
-            bat_class = "status-blue"
-        elif bat_w > 20:
-            bat_status = "Розряджається"
-            bat_class = "status-orange"
-        else:
-            bat_status = "Очікування"
-            bat_class = ""
-
-        if site_w > 20:
-            site_status = "Імпорт із мережі"
-            site_class = "status-orange"
-        elif site_w < -20:
-            site_status = "Експорт у мережу"
-            site_class = "status-green"
-        else:
-            site_status = "Не використовується"
-            site_class = ""
-
-        level_num = round(level, 1) if level is not None else 0
-        level_str = f"{level_num}" if level is not None else "—"
-        reserve_str = f"{round(reserve)}" if reserve is not None else "—"
-        mode_str = MODE_NAMES.get(raw_mode, raw_mode or "Невідомо")
-
-        with history_lock:
-            history_json = json.dumps(history_data)
-
+        snapshot = get_current_snapshot()
         return render_template_string(
             HTML_TEMPLATE,
-            level=level_str,
-            level_num=level_num,
-            reserve=reserve_str,
-            mode=mode_str,
-            load_kw=format_kw(load_w),
-            bat_kw=format_kw(bat_w),
-            bat_status=bat_status,
-            bat_class=bat_class,
-            site_kw=format_kw(site_w),
-            site_status=site_status,
-            site_class=site_class,
-            history_json=history_json,
+            data=snapshot,
+            history_json=json.dumps(snapshot["history"]),
             error=None
         )
     except Exception as e:
+        empty_data = {
+            "level": "—",
+            "level_num": 0,
+            "reserve": "—",
+            "mode": "Невідомо",
+            "load_kw": "—",
+            "bat_kw": "—",
+            "bat_status": "",
+            "bat_class": "",
+            "site_kw": "—",
+            "site_status": "",
+            "site_class": "",
+            "updated_at": datetime.now().strftime("%H:%M:%S")
+        }
         return render_template_string(
             HTML_TEMPLATE,
+            data=empty_data,
+            history_json="[]",
             error=str(e)
         )
+
+
+@app.route("/api/data")
+def api_data():
+    try:
+        return jsonify(get_current_snapshot())
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 if __name__ == "__main__":
