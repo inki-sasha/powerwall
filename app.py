@@ -4,7 +4,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from flask import Flask, jsonify, render_template_string, request
 import pypowerwall
 
@@ -25,8 +25,10 @@ LOW_BATTERY_THRESHOLD = 25                                        # Поріг �
 # -----------------------------
 
 HISTORY_FILE = "/home/sasha/powerwall/history.json"
+ENERGY_FILE = "/home/sasha/powerwall/energy_stats.json"
 MAX_POINTS = 17280  # 24 години при інтервалі 5 секунд (24 * 3600 / 5)
 history_lock = threading.Lock()
+energy_lock = threading.Lock()
 
 # Доступні періоди відображення у секундах
 RANGES_SECONDS = {
@@ -117,28 +119,78 @@ def voltage_status_class(v):
     return "status-green"
 
 
-def load_history():
-    if os.path.exists(HISTORY_FILE):
+def load_json_file(path, default):
+    if os.path.exists(path):
         try:
-            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return data[-MAX_POINTS:] if isinstance(data, list) else []
+                return data if isinstance(data, type(default)) else default
         except Exception:
-            return []
-    return []
+            return default
+    return default
 
 
-def save_history(data):
+def save_json_file(path, data):
     try:
-        tmp_file = HISTORY_FILE + ".tmp"
+        tmp_file = path + ".tmp"
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(data, f, separators=(",", ":"))
-        os.replace(tmp_file, HISTORY_FILE)
+        os.replace(tmp_file, path)
     except Exception:
         pass
 
 
-history_data = load_history()
+history_data = load_json_file(HISTORY_FILE, [])[-MAX_POINTS:]
+energy_stats = load_json_file(ENERGY_FILE, {"daily": {}, "monthly": {}})
+if "daily" not in energy_stats:
+    energy_stats["daily"] = {}
+if "monthly" not in energy_stats:
+    energy_stats["monthly"] = {}
+
+
+def get_energy_summary():
+    """Повертає 5 лічильників спожитої будинком електроенергії (кВт·год):
+    1. Попередній місяць
+    2. Поточний місяць
+    3. Позавчора (2 дні тому)
+    4. Вчора (1 день тому)
+    5. Поточна доба (сьогодні)
+    """
+    now = datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    yesterday_dt = now - timedelta(days=1)
+    day_before_dt = now - timedelta(days=2)
+
+    yesterday_str = yesterday_dt.strftime("%Y-%m-%d")
+    day_before_str = day_before_dt.strftime("%Y-%m-%d")
+
+    curr_month_str = now.strftime("%Y-%m")
+    first_day_curr_month = now.replace(day=1)
+    prev_month_dt = first_day_curr_month - timedelta(days=1)
+    prev_month_str = prev_month_dt.strftime("%Y-%m")
+
+    with energy_lock:
+        d = energy_stats.get("daily", {})
+        m = energy_stats.get("monthly", {})
+
+        val_prev_month = m.get(prev_month_str, 0.0)
+        val_curr_month = m.get(curr_month_str, 0.0)
+        val_day_before = d.get(day_before_str, 0.0)
+        val_yesterday = d.get(yesterday_str, 0.0)
+        val_today = d.get(today_str, 0.0)
+
+    return {
+        "prev_month_label": prev_month_dt.strftime("%m.%Y"),
+        "prev_month_kwh": f"{val_prev_month:.2f}",
+        "curr_month_label": now.strftime("%m.%Y"),
+        "curr_month_kwh": f"{val_curr_month:.2f}",
+        "day_before_label": day_before_dt.strftime("%d.%m"),
+        "day_before_kwh": f"{val_day_before:.2f}",
+        "yesterday_label": yesterday_dt.strftime("%d.%m"),
+        "yesterday_kwh": f"{val_yesterday:.2f}",
+        "today_label": now.strftime("%d.%m"),
+        "today_kwh": f"{val_today:.2f}"
+    }
 
 
 def get_filtered_history(range_key="1h"):
@@ -167,12 +219,13 @@ def get_filtered_history(range_key="1h"):
 
 
 def background_collector():
-    """Фоновий потік: збирає дані кожні 5 сек (включно з напругою фаз) і відстежує події для Telegram."""
+    """Фоновий потік: збирає дані кожні 5 сек, інтегрує кВт·год та надсилає сповіщення Telegram."""
     tick = 0
     last_grid_online = None
     offline_streak = 0
     online_streak = 0
     low_bat_alerted = False
+    last_sample_ts = time.time()
 
     while True:
         try:
@@ -181,15 +234,40 @@ def background_collector():
             grid_status = pw.grid_status()
             v1, v2, v3, _, _, _, _, _, _ = get_phase_metrics()
 
+            now_float = time.time()
+            dt_sec = max(0.0, min(now_float - last_sample_ts, 30.0))
+            last_sample_ts = now_float
+
             if level is not None:
                 site_w = power_data.get("site", 0) or 0
                 load_w = power_data.get("load", 0) or 0
                 bat_w = power_data.get("battery", 0) or 0
 
-                now_ts = int(time.time())
+                # Інтегрування спожитої будинком електроенергії (Вт * сек -> кВт·год)
+                load_kwh_delta = (abs(load_w) * dt_sec) / 3600000.0
+                now_dt = datetime.fromtimestamp(now_float)
+                day_key = now_dt.strftime("%Y-%m-%d")
+                month_key = now_dt.strftime("%Y-%m")
+
+                with energy_lock:
+                    energy_stats["daily"][day_key] = round(
+                        energy_stats["daily"].get(day_key, 0.0) + load_kwh_delta, 6
+                    )
+                    energy_stats["monthly"][month_key] = round(
+                        energy_stats["monthly"].get(month_key, 0.0) + load_kwh_delta, 6
+                    )
+                    # Очищення старих записів (зберігаємо 40 днів і 14 місяців)
+                    if len(energy_stats["daily"]) > 40:
+                        for old_k in sorted(energy_stats["daily"].keys())[:-40]:
+                            del energy_stats["daily"][old_k]
+                    if len(energy_stats["monthly"]) > 14:
+                        for old_m in sorted(energy_stats["monthly"].keys())[:-14]:
+                            del energy_stats["monthly"][old_m]
+
+                now_ts = int(now_float)
                 point = {
                     "ts": now_ts,
-                    "time": datetime.fromtimestamp(now_ts).strftime("%H:%M:%S"),
+                    "time": now_dt.strftime("%H:%M:%S"),
                     "level": round(level, 1),
                     "load": round(abs(load_w) / 1000, 2),
                     "site": round(site_w / 1000, 2),     # + імпорт, - експорт
@@ -204,10 +282,13 @@ def background_collector():
                     if len(history_data) > MAX_POINTS:
                         del history_data[0]
 
-                    tick += 1
-                    if tick >= 12:
-                        save_history(history_data)
-                        tick = 0
+                tick += 1
+                if tick >= 12:
+                    with history_lock:
+                        save_json_file(HISTORY_FILE, history_data)
+                    with energy_lock:
+                        save_json_file(ENERGY_FILE, energy_stats)
+                    tick = 0
 
                 # --- ЛОГІКА СПОВІЩЕНЬ TELEGRAM ---
                 if grid_status is not None:
@@ -271,6 +352,7 @@ def get_current_snapshot(range_key="1h"):
     reserve = pw.get_reserve()
     power_data = pw.power() or {}
     v1, v2, v3, i1, i2, i3, p1, p2, p3 = get_phase_metrics()
+    energy_data = get_energy_summary()
 
     site_w = power_data.get("site", 0) or 0
     load_w = power_data.get("load", 0) or 0
@@ -323,6 +405,7 @@ def get_current_snapshot(range_key="1h"):
         "p_l1": f"{p1:.2f}" if p1 is not None else "—",
         "p_l2": f"{p2:.2f}" if p2 is not None else "—",
         "p_l3": f"{p3:.2f}" if p3 is not None else "—",
+        "energy": energy_data,
         "history": get_filtered_history(range_key),
         "updated_at": datetime.now().strftime("%H:%M:%S")
     }
@@ -381,8 +464,8 @@ HTML_TEMPLATE = """
         .card {
             background-color: #1e1e1e;
             border-radius: 14px;
-            padding: 20px;
-            margin-bottom: 16px;
+            padding: 18px 20px;
+            margin-bottom: 14px;
             box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
         }
         .col-left > .card:last-child,
@@ -393,11 +476,11 @@ HTML_TEMPLATE = """
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 12px;
-            margin-bottom: 16px;
+            margin-bottom: 14px;
         }
         .grid .card {
             margin-bottom: 0;
-            padding: 16px;
+            padding: 15px 16px;
         }
         .phases-grid {
             display: grid;
@@ -436,6 +519,50 @@ HTML_TEMPLATE = """
             padding-top: 4px;
             border-top: 1px solid #333;
         }
+        /* Сітка 5 лічильників споживання (2 зверху + 3 знизу) */
+        .energy-top-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-top: 8px;
+            margin-bottom: 8px;
+        }
+        .energy-bottom-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+        }
+        .energy-box {
+            background-color: #252525;
+            border-radius: 10px;
+            padding: 9px 8px;
+            text-align: center;
+        }
+        .energy-box.highlight {
+            border: 1px solid #2e7d32;
+            background-color: #1f2b21;
+        }
+        .energy-title {
+            font-size: 11px;
+            color: #9e9e9e;
+            font-weight: 600;
+            margin-bottom: 2px;
+        }
+        .energy-sub {
+            font-size: 10px;
+            color: #757575;
+            margin-bottom: 4px;
+        }
+        .energy-val {
+            font-size: 16px;
+            font-weight: 700;
+            color: #ffffff;
+        }
+        .energy-unit {
+            font-size: 11px;
+            font-weight: 500;
+            color: #b0b0b0;
+        }
         .label {
             font-size: 12px;
             text-transform: uppercase;
@@ -465,7 +592,7 @@ HTML_TEMPLATE = """
             height: 10px;
             background-color: #333;
             border-radius: 5px;
-            margin-top: 12px;
+            margin-top: 10px;
             overflow: hidden;
         }
         .progress-fill {
@@ -476,7 +603,7 @@ HTML_TEMPLATE = """
         .range-switcher {
             display: flex;
             gap: 8px;
-            margin-bottom: 16px;
+            margin-bottom: 14px;
             background-color: #1e1e1e;
             padding: 6px;
             border-radius: 12px;
@@ -503,7 +630,7 @@ HTML_TEMPLATE = """
         }
         .chart-container {
             position: relative;
-            height: 315px;
+            height: 410px;
             width: 100%;
             margin-top: 10px;
         }
@@ -570,7 +697,7 @@ HTML_TEMPLATE = """
         </div>
 
         <div id="mainContent" class="layout-columns {{ 'hidden' if error else '' }}">
-            <!-- ЛІВА КОЛОНКА: показники, фази та графік напруги по фазах -->
+            <!-- ЛІВА КОЛОНКА -->
             <div class="col-left">
                 <div class="card">
                     <div class="label">Рівень заряду</div>
@@ -633,6 +760,40 @@ HTML_TEMPLATE = """
                     </div>
                 </div>
 
+                <!-- 5 лічильників спожитої електроенергії (кВт·год) -->
+                <div class="card">
+                    <div class="label">Спожито електроенергії будинком (кВт·год)</div>
+                    <div class="energy-top-grid">
+                        <div class="energy-box">
+                            <div class="energy-title">Попередній місяць</div>
+                            <div class="energy-sub" id="prevMonthLbl">{{ data.energy.prev_month_label }}</div>
+                            <div class="energy-val"><span id="prevMonthVal">{{ data.energy.prev_month_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                        <div class="energy-box">
+                            <div class="energy-title">Поточний місяць</div>
+                            <div class="energy-sub" id="currMonthLbl">{{ data.energy.curr_month_label }}</div>
+                            <div class="energy-val"><span id="currMonthVal">{{ data.energy.curr_month_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                    </div>
+                    <div class="energy-bottom-grid">
+                        <div class="energy-box">
+                            <div class="energy-title">Позавчора</div>
+                            <div class="energy-sub" id="dayBeforeLbl">{{ data.energy.day_before_label }}</div>
+                            <div class="energy-val"><span id="dayBeforeVal">{{ data.energy.day_before_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                        <div class="energy-box">
+                            <div class="energy-title">Вчора</div>
+                            <div class="energy-sub" id="yesterdayLbl">{{ data.energy.yesterday_label }}</div>
+                            <div class="energy-val"><span id="yesterdayVal">{{ data.energy.yesterday_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                        <div class="energy-box highlight">
+                            <div class="energy-title">Поточна доба</div>
+                            <div class="energy-sub" id="todayLbl">{{ data.energy.today_label }}</div>
+                            <div class="energy-val"><span id="todayVal">{{ data.energy.today_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Графік напруги по фазах у лівому нижньому куті -->
                 <div class="card">
                     <div class="label">Напруга по фазах (В)</div>
@@ -642,7 +803,7 @@ HTML_TEMPLATE = """
                 </div>
             </div>
 
-            <!-- ПРАВА КОЛОНКА: перемикач періоду та графіки заряду й потужності -->
+            <!-- ПРАВА КОЛОНКА -->
             <div class="col-right">
                 <div class="range-switcher">
                     <button type="button" class="range-btn" data-range="15m" onclick="setRange('15m')">15 хв</button>
@@ -882,6 +1043,19 @@ HTML_TEMPLATE = """
                 document.getElementById('pL2Val').textContent = payload.p_l2 + ' кВт';
                 document.getElementById('pL3Val').textContent = payload.p_l3 + ' кВт';
 
+                if (payload.energy) {
+                    document.getElementById('prevMonthLbl').textContent = payload.energy.prev_month_label;
+                    document.getElementById('prevMonthVal').textContent = payload.energy.prev_month_kwh;
+                    document.getElementById('currMonthLbl').textContent = payload.energy.curr_month_label;
+                    document.getElementById('currMonthVal').textContent = payload.energy.curr_month_kwh;
+                    document.getElementById('dayBeforeLbl').textContent = payload.energy.day_before_label;
+                    document.getElementById('dayBeforeVal').textContent = payload.energy.day_before_kwh;
+                    document.getElementById('yesterdayLbl').textContent = payload.energy.yesterday_label;
+                    document.getElementById('yesterdayVal').textContent = payload.energy.yesterday_kwh;
+                    document.getElementById('todayLbl').textContent = payload.energy.today_label;
+                    document.getElementById('todayVal').textContent = payload.energy.today_kwh;
+                }
+
                 document.getElementById('syncStatus').textContent =
                     'Живе оновлення кожні 5 сек. • Оновлено о ' + payload.updated_at;
 
@@ -953,6 +1127,18 @@ def index():
             "p_l1": "—",
             "p_l2": "—",
             "p_l3": "—",
+            "energy": {
+                "prev_month_label": "—",
+                "prev_month_kwh": "0.00",
+                "curr_month_label": "—",
+                "curr_month_kwh": "0.00",
+                "day_before_label": "—",
+                "day_before_kwh": "0.00",
+                "yesterday_label": "—",
+                "yesterday_kwh": "0.00",
+                "today_label": "—",
+                "today_kwh": "0.00"
+            },
             "updated_at": datetime.now().strftime("%H:%M:%S")
         }
         return render_template_string(
