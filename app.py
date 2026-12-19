@@ -670,7 +670,7 @@ HTML_TEMPLATE = """
             text-align: center;
             font-size: 12px;
             color: #666;
-            margin-top: 20px;
+            margin-top: 18px;
         }
         .live-dot {
             display: inline-block;
@@ -683,20 +683,6 @@ HTML_TEMPLATE = """
         }
         .live-dot.offline {
             background-color: #d32f2f;
-        }
-        .btn {
-            display: inline-block;
-            margin-top: 10px;
-            padding: 8px 16px;
-            background: #2c2c2c;
-            color: #fff;
-            border: none;
-            border-radius: 8px;
-            font-size: 13px;
-            cursor: pointer;
-        }
-        .btn:hover {
-            background: #383838;
         }
     </style>
 </head>
@@ -843,8 +829,7 @@ HTML_TEMPLATE = """
 
         <div class="footer">
             <span id="liveDot" class="live-dot"></span>
-            <span id="syncStatus">Живе оновлення кожні 5 сек. • Оновлено о {{ data.updated_at }}</span><br>
-            <button type="button" class="btn" onclick="fetchDashboardData()">Оновити зараз</button>
+            <span id="syncStatus">Живе оновлення кожні 5 сек. • Оновлено о {{ data.updated_at }}</span>
         </div>
     </div>
 
