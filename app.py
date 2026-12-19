@@ -18,10 +18,10 @@ pw = pypowerwall.Powerwall(
     gw_pwd="HLBYDSHMDA"
 )
 
-# --- НАЛАШТУВАННЯ TELEGRAM ---                                     t.me/zmr_cnap_tesla_user_bot
-TG_BOT_TOKEN = "9038383214:AAEugtQ78uSilIcQ7X7YniCQPhV4TtcDbEs"   # Отримайте у @BotFather
-TG_CHAT_ID = "5122455332"                                         # Отримайте у @userinfobot або @getmyid_bot
-LOW_BATTERY_THRESHOLD = 25                                        # Поріг сповіщення про низький заряд (%)
+# --- НАЛАШТУВАННЯ TELEGRAM ---
+TG_BOT_TOKEN = "ВАШ_ТОКЕН_БОТА"   # Вставте ваш токен від @BotFather
+TG_CHAT_ID = "ВАШ_CHAT_ID"        # Вставте ваш числовий Chat ID
+LOW_BATTERY_THRESHOLD = 20        # Поріг сповіщення про низький заряд (%)
 # -----------------------------
 
 HISTORY_FILE = "/home/sasha/powerwall/history.json"
@@ -32,9 +32,9 @@ energy_lock = threading.Lock()
 
 # Доступні періоди відображення у секундах
 RANGES_SECONDS = {
-    "15m": 15 * 60,
-    "1h": 60 * 60,
-    "6h": 6 * 60 * 60,
+    "30m": 30 * 60,
+    "2h": 2 * 60 * 60,
+    "8h": 8 * 60 * 60,
     "24h": 24 * 60 * 60
 }
 
@@ -193,9 +193,9 @@ def get_energy_summary():
     }
 
 
-def get_filtered_history(range_key="1h"):
+def get_filtered_history(range_key="2h"):
     """Повертає історію за обраний період із проріджуванням для швидкої роботи браузера."""
-    seconds = RANGES_SECONDS.get(range_key, 3600)
+    seconds = RANGES_SECONDS.get(range_key, 7200)
     cutoff_ts = time.time() - seconds
 
     with history_lock:
@@ -346,7 +346,7 @@ def format_kw(watts):
     return f"{abs(watts) / 1000:.2f}"
 
 
-def get_current_snapshot(range_key="1h"):
+def get_current_snapshot(range_key="2h"):
     level = pw.level()
     reserve = pw.get_reserve()
     power_data = pw.power() or {}
@@ -805,9 +805,9 @@ HTML_TEMPLATE = """
             <!-- ПРАВА КОЛОНКА -->
             <div class="col-right">
                 <div class="range-switcher">
-                    <button type="button" class="range-btn" data-range="15m" onclick="setRange('15m')">15 хв</button>
-                    <button type="button" class="range-btn active" data-range="1h" onclick="setRange('1h')">1 год</button>
-                    <button type="button" class="range-btn" data-range="6h" onclick="setRange('6h')">6 год</button>
+                    <button type="button" class="range-btn" data-range="30m" onclick="setRange('30m')">30 хв</button>
+                    <button type="button" class="range-btn active" data-range="2h" onclick="setRange('2h')">2 год</button>
+                    <button type="button" class="range-btn" data-range="8h" onclick="setRange('8h')">8 год</button>
                     <button type="button" class="range-btn" data-range="24h" onclick="setRange('24h')">24 год</button>
                 </div>
 
@@ -835,7 +835,7 @@ HTML_TEMPLATE = """
 
     <script>
         const initialHistory = {{ history_json | safe }};
-        let currentRange = '1h';
+        let currentRange = '2h';
 
         const commonOptions = {
             responsive: true,
@@ -1094,7 +1094,7 @@ HTML_TEMPLATE = """
 @app.route("/")
 def index():
     try:
-        snapshot = get_current_snapshot("1h")
+        snapshot = get_current_snapshot("2h")
         return render_template_string(
             HTML_TEMPLATE,
             data=snapshot,
@@ -1149,9 +1149,9 @@ def index():
 
 @app.route("/api/data")
 def api_data():
-    range_key = request.args.get("range", "1h")
+    range_key = request.args.get("range", "2h")
     if range_key not in RANGES_SECONDS:
-        range_key = "1h"
+        range_key = "2h"
     try:
         return jsonify(get_current_snapshot(range_key))
     except Exception as e:
