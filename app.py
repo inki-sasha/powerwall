@@ -18,10 +18,10 @@ pw = pypowerwall.Powerwall(
     gw_pwd="HLBYDSHMDA"
 )
 
-# --- НАЛАШТУВАННЯ TELEGRAM ---  t.me/zmr_cnap_tesla_user_bot
+# --- НАЛАШТУВАННЯ TELEGRAM ---                                     t.me/zmr_cnap_tesla_user_bot
 TG_BOT_TOKEN = "9038383214:AAEugtQ78uSilIcQ7X7YniCQPhV4TtcDbEs"   # Отримайте у @BotFather
-TG_CHAT_ID = "5122455332"        # Отримайте у @userinfobot або @getmyid_bot
-LOW_BATTERY_THRESHOLD = 20        # Поріг сповіщення про низький заряд (%)
+TG_CHAT_ID = "5122455332"                                         # Отримайте у @userinfobot або @getmyid_bot
+LOW_BATTERY_THRESHOLD = 25                                        # Поріг сповіщення про низький заряд (%)
 # -----------------------------
 
 HISTORY_FILE = "/home/sasha/powerwall/history.json"
@@ -61,9 +61,11 @@ def send_telegram(text):
         return False, str(e)
 
 
-def get_phase_voltages():
-    """Отримує вхідну напругу по трьох фазах (L1, L2, L3) з TESYNC (METER_X / ISLAND_VL*N_Main)."""
+def get_phase_metrics():
+    """Отримує напругу (В), струм (А) та активну потужність (кВт) по фазах L1, L2, L3 з TESYNC (METER_X)."""
     v1, v2, v3 = None, None, None
+    i1, i2, i3 = None, None, None
+    p1, p2, p3 = None, None, None
 
     try:
         vitals = pw.vitals() or {}
@@ -77,19 +79,31 @@ def get_phase_voltages():
                 v1 = val.get("METER_X_VL1N") if val.get("METER_X_VL1N") is not None else val.get("ISLAND_VL1N_Main")
                 v2 = val.get("METER_X_VL2N") if val.get("METER_X_VL2N") is not None else val.get("ISLAND_VL2N_Main")
                 v3 = val.get("METER_X_VL3N") if val.get("METER_X_VL3N") is not None else val.get("ISLAND_VL3N_Main")
+
+                i1 = val.get("METER_X_CTA_I")
+                i2 = val.get("METER_X_CTB_I")
+                i3 = val.get("METER_X_CTC_I")
+
+                p1 = val.get("METER_X_CTA_InstRealPower")
+                p2 = val.get("METER_X_CTB_InstRealPower")
+                p3 = val.get("METER_X_CTC_InstRealPower")
                 break
     except Exception:
         pass
 
-    def fmt_v(val):
+    def fmt_num(val, digits=1, scale=1.0):
         if val is None:
             return None
         try:
-            return round(float(val), 1)
+            return round(float(val) * scale, digits)
         except (TypeError, ValueError):
             return None
 
-    return fmt_v(v1), fmt_v(v2), fmt_v(v3)
+    return (
+        fmt_num(v1, 1), fmt_num(v2, 1), fmt_num(v3, 1),
+        fmt_num(i1, 1), fmt_num(i2, 1), fmt_num(i3, 1),
+        fmt_num(p1, 2, 0.001), fmt_num(p2, 2, 0.001), fmt_num(p3, 2, 0.001)
+    )
 
 
 def voltage_status_class(v):
@@ -252,7 +266,7 @@ def get_current_snapshot(range_key="1h"):
     level = pw.level()
     reserve = pw.get_reserve()
     power_data = pw.power() or {}
-    v1, v2, v3 = get_phase_voltages()
+    v1, v2, v3, i1, i2, i3, p1, p2, p3 = get_phase_metrics()
 
     site_w = power_data.get("site", 0) or 0
     load_w = power_data.get("load", 0) or 0
@@ -299,6 +313,12 @@ def get_current_snapshot(range_key="1h"):
         "v_l1_class": voltage_status_class(v1),
         "v_l2_class": voltage_status_class(v2),
         "v_l3_class": voltage_status_class(v3),
+        "i_l1": f"{i1}" if i1 is not None else "—",
+        "i_l2": f"{i2}" if i2 is not None else "—",
+        "i_l3": f"{i3}" if i3 is not None else "—",
+        "p_l1": f"{p1:.2f}" if p1 is not None else "—",
+        "p_l2": f"{p2:.2f}" if p2 is not None else "—",
+        "p_l3": f"{p3:.2f}" if p3 is not None else "—",
         "history": get_filtered_history(range_key),
         "updated_at": datetime.now().strftime("%H:%M:%S")
     }
@@ -398,6 +418,20 @@ HTML_TEMPLATE = """
             font-weight: 700;
             color: #ffffff;
         }
+        .phase-amp {
+            font-size: 13px;
+            font-weight: 600;
+            color: #64b5f6;
+            margin-top: 4px;
+        }
+        .phase-pwr {
+            font-size: 13px;
+            font-weight: 600;
+            color: #ffb74d;
+            margin-top: 3px;
+            padding-top: 4px;
+            border-top: 1px solid #333;
+        }
         .label {
             font-size: 12px;
             text-transform: uppercase;
@@ -465,7 +499,7 @@ HTML_TEMPLATE = """
         }
         .chart-container {
             position: relative;
-            height: 220px;
+            height: 235px;
             width: 100%;
             margin-top: 10px;
         }
@@ -526,7 +560,7 @@ HTML_TEMPLATE = """
         </div>
 
         <div id="mainContent" class="layout-columns {{ 'hidden' if error else '' }}">
-            <!-- ЛІВА КОЛОНКА: поточні показники та напруга фаз -->
+            <!-- ЛІВА КОЛОНКА: поточні показники, напруга, струм та потужність по фазах -->
             <div class="col-left">
                 <div class="card">
                     <div class="label">Рівень заряду</div>
@@ -564,21 +598,27 @@ HTML_TEMPLATE = """
                     </div>
                 </div>
 
-                <!-- Вхідна напруга по трьох фазах шлюзу -->
+                <!-- Напруга, струм та потужність по трьох фазах шлюзу -->
                 <div class="card">
-                    <div class="label">Вхідна напруга мережі (фази шлюзу)</div>
+                    <div class="label">Мережа по фазах (напруга / струм / потужність)</div>
                     <div class="phases-grid">
                         <div class="phase-box">
                             <div class="phase-name">ФАЗА L1</div>
                             <div class="phase-val {{ data.v_l1_class }}" id="vL1Val">{{ data.v_l1 }} В</div>
+                            <div class="phase-amp" id="iL1Val">{{ data.i_l1 }} А</div>
+                            <div class="phase-pwr" id="pL1Val">{{ data.p_l1 }} кВт</div>
                         </div>
                         <div class="phase-box">
                             <div class="phase-name">ФАЗА L2</div>
                             <div class="phase-val {{ data.v_l2_class }}" id="vL2Val">{{ data.v_l2 }} В</div>
+                            <div class="phase-amp" id="iL2Val">{{ data.i_l2 }} А</div>
+                            <div class="phase-pwr" id="pL2Val">{{ data.p_l2 }} кВт</div>
                         </div>
                         <div class="phase-box">
                             <div class="phase-name">ФАЗА L3</div>
                             <div class="phase-val {{ data.v_l3_class }}" id="vL3Val">{{ data.v_l3 }} В</div>
+                            <div class="phase-amp" id="iL3Val">{{ data.i_l3 }} А</div>
+                            <div class="phase-pwr" id="pL3Val">{{ data.p_l3 }} кВт</div>
                         </div>
                     </div>
                 </div>
@@ -765,6 +805,14 @@ HTML_TEMPLATE = """
                 vL3El.textContent = payload.v_l3 + ' В';
                 vL3El.className = 'phase-val ' + payload.v_l3_class;
 
+                document.getElementById('iL1Val').textContent = payload.i_l1 + ' А';
+                document.getElementById('iL2Val').textContent = payload.i_l2 + ' А';
+                document.getElementById('iL3Val').textContent = payload.i_l3 + ' А';
+
+                document.getElementById('pL1Val').textContent = payload.p_l1 + ' кВт';
+                document.getElementById('pL2Val').textContent = payload.p_l2 + ' кВт';
+                document.getElementById('pL3Val').textContent = payload.p_l3 + ' кВт';
+
                 document.getElementById('syncStatus').textContent =
                     'Живе оновлення кожні 5 сек. • Оновлено о ' + payload.updated_at;
 
@@ -824,6 +872,12 @@ def index():
             "v_l1_class": "",
             "v_l2_class": "",
             "v_l3_class": "",
+            "i_l1": "—",
+            "i_l2": "—",
+            "i_l3": "—",
+            "p_l1": "—",
+            "p_l2": "—",
+            "p_l3": "—",
             "updated_at": datetime.now().strftime("%H:%M:%S")
         }
         return render_template_string(
