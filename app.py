@@ -256,7 +256,6 @@ def background_collector():
                     energy_stats["monthly"][month_key] = round(
                         energy_stats["monthly"].get(month_key, 0.0) + load_kwh_delta, 6
                     )
-                    # Очищення старих записів (зберігаємо 40 днів і 14 місяців)
                     if len(energy_stats["daily"]) > 40:
                         for old_k in sorted(energy_stats["daily"].keys())[:-40]:
                             del energy_stats["daily"][old_k]
@@ -448,10 +447,12 @@ HTML_TEMPLATE = """
             display: grid;
             grid-template-columns: minmax(340px, 460px) 1fr;
             gap: 20px;
-            align-items: start;
+            align-items: stretch;
         }
         .col-left, .col-right {
             min-width: 0;
+            display: flex;
+            flex-direction: column;
         }
         @media (max-width: 860px) {
             .layout-columns {
@@ -471,6 +472,11 @@ HTML_TEMPLATE = """
         .col-left > .card:last-child,
         .col-right > .card:last-child {
             margin-bottom: 0;
+        }
+        .card-grow {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
         }
         .grid {
             display: grid;
@@ -628,15 +634,22 @@ HTML_TEMPLATE = """
             background-color: #2e7d32;
             color: #ffffff;
         }
-        .chart-container {
+        .chart-container-soc {
             position: relative;
-            height: 410px;
+            height: 250px;
             width: 100%;
-            margin-top: 10px;
+            margin-top: 8px;
+        }
+        .chart-container-power {
+            position: relative;
+            flex: 1;
+            min-height: 360px;
+            width: 100%;
+            margin-top: 8px;
         }
         .chart-container-small {
             position: relative;
-            height: 185px;
+            height: 175px;
             width: 100%;
             margin-top: 8px;
         }
@@ -814,14 +827,14 @@ HTML_TEMPLATE = """
 
                 <div class="card">
                     <div class="label">Історія заряду батареї (%)</div>
-                    <div class="chart-container">
+                    <div class="chart-container-soc">
                         <canvas id="socChart"></canvas>
                     </div>
                 </div>
 
-                <div class="card">
+                <div class="card card-grow">
                     <div class="label">Потужність (кВт)</div>
-                    <div class="chart-container">
+                    <div class="chart-container-power">
                         <canvas id="powerChart"></canvas>
                     </div>
                 </div>
