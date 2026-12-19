@@ -167,7 +167,7 @@ def get_filtered_history(range_key="1h"):
 
 
 def background_collector():
-    """Фоновий потік: збирає дані кожні 5 сек і відстежує події для Telegram."""
+    """Фоновий потік: збирає дані кожні 5 сек (включно з напругою фаз) і відстежує події для Telegram."""
     tick = 0
     last_grid_online = None
     offline_streak = 0
@@ -179,6 +179,7 @@ def background_collector():
             level = pw.level()
             power_data = pw.power() or {}
             grid_status = pw.grid_status()
+            v1, v2, v3, _, _, _, _, _, _ = get_phase_metrics()
 
             if level is not None:
                 site_w = power_data.get("site", 0) or 0
@@ -192,7 +193,10 @@ def background_collector():
                     "level": round(level, 1),
                     "load": round(abs(load_w) / 1000, 2),
                     "site": round(site_w / 1000, 2),     # + імпорт, - експорт
-                    "battery": round(bat_w / 1000, 2)    # + розряд, - заряд
+                    "battery": round(bat_w / 1000, 2),   # + розряд, - заряд
+                    "v1": v1,
+                    "v2": v2,
+                    "v3": v3
                 }
 
                 with history_lock:
@@ -347,7 +351,7 @@ HTML_TEMPLATE = """
         }
         .dashboard {
             width: 100%;
-            max-width: 1180px;
+            max-width: 1200px;
         }
         h1 {
             font-size: 22px;
@@ -359,7 +363,7 @@ HTML_TEMPLATE = """
         }
         .layout-columns {
             display: grid;
-            grid-template-columns: minmax(320px, 440px) 1fr;
+            grid-template-columns: minmax(340px, 460px) 1fr;
             gap: 20px;
             align-items: start;
         }
@@ -499,9 +503,15 @@ HTML_TEMPLATE = """
         }
         .chart-container {
             position: relative;
-            height: 235px;
+            height: 315px;
             width: 100%;
             margin-top: 10px;
+        }
+        .chart-container-small {
+            position: relative;
+            height: 185px;
+            width: 100%;
+            margin-top: 8px;
         }
         .error {
             background-color: #3b1818;
@@ -560,7 +570,7 @@ HTML_TEMPLATE = """
         </div>
 
         <div id="mainContent" class="layout-columns {{ 'hidden' if error else '' }}">
-            <!-- ЛІВА КОЛОНКА: поточні показники, напруга, струм та потужність по фазах -->
+            <!-- ЛІВА КОЛОНКА: показники, фази та графік напруги по фазах -->
             <div class="col-left">
                 <div class="card">
                     <div class="label">Рівень заряду</div>
@@ -622,9 +632,17 @@ HTML_TEMPLATE = """
                         </div>
                     </div>
                 </div>
+
+                <!-- Графік напруги по фазах у лівому нижньому куті -->
+                <div class="card">
+                    <div class="label">Напруга по фазах (В)</div>
+                    <div class="chart-container-small">
+                        <canvas id="voltageChart"></canvas>
+                    </div>
+                </div>
             </div>
 
-            <!-- ПРАВА КОЛОНКА: перемикач періоду та графіки -->
+            <!-- ПРАВА КОЛОНКА: перемикач періоду та графіки заряду й потужності -->
             <div class="col-right">
                 <div class="range-switcher">
                     <button type="button" class="range-btn" data-range="15m" onclick="setRange('15m')">15 хв</button>
@@ -749,6 +767,57 @@ HTML_TEMPLATE = """
             }
         });
 
+        const voltageChart = new Chart(document.getElementById('voltageChart'), {
+            type: 'line',
+            data: {
+                labels: initialHistory.map(i => i.time),
+                datasets: [
+                    {
+                        label: 'L1',
+                        data: initialHistory.map(i => i.v1 !== undefined ? i.v1 : null),
+                        borderColor: '#ef5350',
+                        borderWidth: 1.5,
+                        pointRadius: 0,
+                        tension: 0.2,
+                        spanGaps: true
+                    },
+                    {
+                        label: 'L2',
+                        data: initialHistory.map(i => i.v2 !== undefined ? i.v2 : null),
+                        borderColor: '#4caf50',
+                        borderWidth: 1.5,
+                        pointRadius: 0,
+                        tension: 0.2,
+                        spanGaps: true
+                    },
+                    {
+                        label: 'L3',
+                        data: initialHistory.map(i => i.v3 !== undefined ? i.v3 : null),
+                        borderColor: '#42a5f5',
+                        borderWidth: 1.5,
+                        pointRadius: 0,
+                        tension: 0.2,
+                        spanGaps: true
+                    }
+                ]
+            },
+            options: {
+                ...commonOptions,
+                scales: {
+                    x: {
+                        ticks: { color: '#888', maxTicksLimit: 6, font: { size: 10 } },
+                        grid: { color: '#2a2a2a' }
+                    },
+                    y: {
+                        suggestedMin: 180,
+                        suggestedMax: 250,
+                        ticks: { color: '#888', font: { size: 10 } },
+                        grid: { color: '#2a2a2a' }
+                    }
+                }
+            }
+        });
+
         function setRange(rangeKey) {
             currentRange = rangeKey;
             document.querySelectorAll('.range-btn').forEach(btn => {
@@ -828,6 +897,12 @@ HTML_TEMPLATE = """
                 powerChart.data.datasets[1].data = hist.map(i => i.site);
                 powerChart.data.datasets[2].data = hist.map(i => i.battery);
                 powerChart.update('none');
+
+                voltageChart.data.labels = labels;
+                voltageChart.data.datasets[0].data = hist.map(i => i.v1 !== undefined ? i.v1 : null);
+                voltageChart.data.datasets[1].data = hist.map(i => i.v2 !== undefined ? i.v2 : null);
+                voltageChart.data.datasets[2].data = hist.map(i => i.v3 !== undefined ? i.v3 : null);
+                voltageChart.update('none');
             } catch (err) {
                 document.getElementById('liveDot').classList.add('offline');
                 document.getElementById('errorText').textContent = err.message;
