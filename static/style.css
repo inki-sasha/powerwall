@@ -99,10 +99,18 @@ body {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     margin-bottom: 8px;
 }
 .sys-header .label {
     margin-bottom: 0;
+}
+.sys-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
 }
 .sys-badge {
     font-size: 11px;
@@ -117,6 +125,37 @@ body {
     background-color: #3b1818;
     color: #ef5350;
     border-color: #c62828;
+}
+.auto-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    animation: autoPulse 2s infinite;
+}
+.auto-badge::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: currentColor;
+}
+.auto-badge.paused {
+    background-color: #332614;
+    color: #ffb74d;
+    border: 1px solid #ef6c00;
+}
+.auto-badge.offgrid {
+    background-color: #3b1818;
+    color: #ff8a80;
+    border: 1px solid #d32f2f;
+}
+@keyframes autoPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.72; }
 }
 .sys-soc-row {
     display: flex;
@@ -523,7 +562,7 @@ body {
     margin-bottom: 16px;
 }
 .hidden {
-    display: none;
+    display: none !important;
 }
 .footer {
     text-align: center;

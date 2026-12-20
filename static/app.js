@@ -387,6 +387,26 @@ function setRange(rangeKey) {
     fetchDashboardData();
 }
 
+function updateAutomationBadge(autoState) {
+    const autoBadge = document.getElementById('pwAutoBadge');
+    if (!autoBadge) return;
+
+    if (autoState && autoState.forced_offgrid) {
+        autoBadge.textContent = 'Автоматика: Off-Grid';
+        autoBadge.title = 'Шлюз примусово переведено в автономний режим через низьку напругу L1';
+        autoBadge.className = 'auto-badge offgrid';
+    } else if (autoState && autoState.charge_paused) {
+        const saved = autoState.saved_reserve !== null && autoState.saved_reserve !== undefined
+            ? ` (було ${autoState.saved_reserve}%)`
+            : '';
+        autoBadge.textContent = 'Автоматика: заряд стоп';
+        autoBadge.title = `Заряд призупинено через просідання напруги L1${saved}`;
+        autoBadge.className = 'auto-badge paused';
+    } else {
+        autoBadge.className = 'auto-badge hidden';
+    }
+}
+
 let isFetching = false;
 
 async function fetchDashboardData() {
@@ -406,6 +426,8 @@ async function fetchDashboardData() {
         document.getElementById('errorBox').classList.add('hidden');
         document.getElementById('mainContent').classList.remove('hidden');
         document.getElementById('liveDot').classList.remove('offline');
+
+        updateAutomationBadge(payload.automation);
 
         const pwBadge = document.getElementById('pwBadge');
         pwBadge.textContent = payload.pw_online ? 'Онлайн' : 'Офлайн';

@@ -54,9 +54,20 @@
                 <div class="card">
                     <div class="sys-header">
                         <div class="label">Tesla Powerwall</div>
-                        <span class="sys-badge {{ '' if data.pw_online else 'offline' }}" id="pwBadge">
-                            {{ 'Онлайн' if data.pw_online else 'Офлайн' }}
-                        </span>
+                        <div class="sys-badges">
+                            {% set auto_state = data.automation if data.automation is defined else {} %}
+                            {% set auto_active = auto_state.get('forced_offgrid') or auto_state.get('charge_paused') %}
+                            <span class="auto-badge {{ 'offgrid' if auto_state.get('forced_offgrid') else ('paused' if auto_state.get('charge_paused') else 'hidden') }}" id="pwAutoBadge">
+                                {% if auto_state.get('forced_offgrid') %}
+                                    Автоматика: Off-Grid
+                                {% elif auto_state.get('charge_paused') %}
+                                    Автоматика: заряд стоп
+                                {% endif %}
+                            </span>
+                            <span class="sys-badge {{ '' if data.pw_online else 'offline' }}" id="pwBadge">
+                                {{ 'Онлайн' if data.pw_online else 'Офлайн' }}
+                            </span>
+                        </div>
                     </div>
                     <div class="sys-soc-row">
                         <div class="value" id="levelVal">{{ data.level }}%</div>
