@@ -7,6 +7,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from flask import Flask, jsonify, render_template_string, request
 import pypowerwall
+from pysolarmanv5 import PySolarmanV5
 
 app = Flask(__name__)
 
@@ -18,10 +19,16 @@ pw = pypowerwall.Powerwall(
     gw_pwd="HLBYDSHMDA"
 )
 
-# --- НАЛАШТУВАННЯ TELEGRAM ---                                     t.me/zmr_cnap_tesla_user_bot
-TG_BOT_TOKEN = "9038383214:AAEugtQ78uSilIcQ7X7YniCQPhV4TtcDbEs"   # Отримайте у @BotFather
-TG_CHAT_ID = "5122455332"                                         # Отримайте у @userinfobot або @getmyid_bot
-LOW_BATTERY_THRESHOLD = 25                                        # Поріг сповіщення про низький заряд (%)
+# --- НАЛАШТУВАННЯ ПІДКЛЮЧЕННЯ DEYE ---
+DEYE_IP = "192.168.21.11"
+DEYE_SN = 1292548576
+DEYE_PORT = 8899
+DEYE_SLAVE_ID = 1
+
+# --- НАЛАШТУВАННЯ TELEGRAM ---
+TG_BOT_TOKEN = "ВАШ_ТОКЕН_БОТА"   # Вставте ваш токен від @BotFather
+TG_CHAT_ID = "ВАШ_CHAT_ID"        # Вставте ваш числовий Chat ID
+LOW_BATTERY_THRESHOLD = 20        # Поріг сповіщення про низький заряд (%)
 # -----------------------------
 
 HISTORY_FILE = "/home/sasha/powerwall/history.json"
@@ -29,6 +36,21 @@ ENERGY_FILE = "/home/sasha/powerwall/energy_stats.json"
 MAX_POINTS = 17280  # 24 години при інтервалі 5 секунд (24 * 3600 / 5)
 history_lock = threading.Lock()
 energy_lock = threading.Lock()
+deye_lock = threading.Lock()
+
+# Кеш останнього стану Deye (оновлюється у фоновому потоці)
+deye_state = {
+    "online": False,
+    "soc": "—",
+    "soc_num": 0,
+    "bat_v": "—",
+    "bat_w": "—",
+    "bat_status": "Очікування даних...",
+    "bat_class": "",
+    "grid_v": "—",
+    "grid_w": "—",
+    "load_w": "—"
+}
 
 # Доступні періоди відображення у секундах
 RANGES_SECONDS = {
@@ -37,6 +59,72 @@ RANGES_SECONDS = {
     "8h": 8 * 60 * 60,
     "24h": 24 * 60 * 60
 }
+
+
+def to_signed(val):
+    return val - 65536 if val > 32767 else val
+
+
+def poll_deye():
+    """Безпечно зчитує показники Deye по протоколу Solarman V5 та оновлює кеш."""
+    modbus = None
+    try:
+        modbus = PySolarmanV5(
+            DEYE_IP,
+            DEYE_SN,
+            port=DEYE_PORT,
+            mb_slave_id=DEYE_SLAVE_ID,
+            socket_timeout=4,
+            verbose=False
+        )
+        regs = modbus.read_holding_registers(register_addr=150, quantity=42)
+
+        grid_v = round(regs[0] * 0.1, 1)
+        grid_w = to_signed(regs[19])
+        load_w = regs[28]
+        bat_v = round(regs[33] * 0.01, 2)
+        bat_soc = regs[34]
+        bat_w = to_signed(regs[40])  # на Deye LP1: '-' заряд, '+' розряд
+
+        if bat_w < -20:
+            bat_status = "Заряджається"
+            bat_class = "status-blue"
+        elif bat_w > 20:
+            bat_status = "Розряджається"
+            bat_class = "status-orange"
+        else:
+            bat_status = "Очікування"
+            bat_class = ""
+
+        with deye_lock:
+            deye_state.update({
+                "online": True,
+                "soc": f"{bat_soc}",
+                "soc_num": max(0, min(100, int(bat_soc))),
+                "bat_v": f"{bat_v:.2f}",
+                "bat_w": f"{abs(bat_w)}",
+                "bat_status": bat_status,
+                "bat_class": bat_class,
+                "grid_v": f"{grid_v:.1f}",
+                "grid_w": f"{grid_w}",
+                "load_w": f"{load_w}"
+            })
+    except Exception:
+        with deye_lock:
+            deye_state["online"] = False
+            deye_state["bat_status"] = "Немає зв'язку з логером"
+            deye_state["bat_class"] = "status-red"
+    finally:
+        if modbus:
+            try:
+                modbus.disconnect()
+            except Exception:
+                pass
+
+
+def get_deye_snapshot():
+    with deye_lock:
+        return dict(deye_state)
 
 
 def send_telegram(text):
@@ -219,7 +307,7 @@ def get_filtered_history(range_key="2h"):
 
 
 def background_collector():
-    """Фоновий потік: збирає дані кожні 5 сек, інтегрує кВт·год та надсилає сповіщення Telegram."""
+    """Фоновий потік: збирає дані Powerwall та Deye кожні 5 сек."""
     tick = 0
     last_grid_online = None
     offline_streak = 0
@@ -228,6 +316,9 @@ def background_collector():
     last_sample_ts = time.time()
 
     while True:
+        # Опитуємо Deye незалежно від Powerwall
+        poll_deye()
+
         try:
             level = pw.level()
             power_data = pw.power() or {}
@@ -289,7 +380,7 @@ def background_collector():
                         save_json_file(ENERGY_FILE, energy_stats)
                     tick = 0
 
-                # --- ЛОГІКА СПОВІЩЕНЬ TELEGRAM ---
+                # --- ЛОГІКА СПОВІЩЕНЬ TELEGRAM (POWERWALL) ---
                 if grid_status is not None:
                     gs_str = str(grid_status).upper()
                     is_online = ("UP" in gs_str) or ("CONNECTED" in gs_str)
@@ -352,6 +443,7 @@ def get_current_snapshot(range_key="2h"):
     power_data = pw.power() or {}
     v1, v2, v3, i1, i2, i3, p1, p2, p3 = get_phase_metrics()
     energy_data = get_energy_summary()
+    deye_data = get_deye_snapshot()
 
     site_w = power_data.get("site", 0) or 0
     load_w = power_data.get("load", 0) or 0
@@ -404,6 +496,7 @@ def get_current_snapshot(range_key="2h"):
         "p_l1": f"{p1:.2f}" if p1 is not None else "—",
         "p_l2": f"{p2:.2f}" if p2 is not None else "—",
         "p_l3": f"{p3:.2f}" if p3 is not None else "—",
+        "deye": deye_data,
         "energy": energy_data,
         "history": get_filtered_history(range_key),
         "updated_at": datetime.now().strftime("%H:%M:%S")
@@ -416,7 +509,7 @@ HTML_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Tesla Powerwall — Моніторинг</title>
+    <title>Tesla Powerwall & Deye — Моніторинг</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         * {
@@ -487,6 +580,64 @@ HTML_TEMPLATE = """
         .grid .card {
             margin-bottom: 0;
             padding: 15px 16px;
+        }
+        /* Картка інвертора Deye */
+        .deye-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+        .deye-header .label {
+            margin-bottom: 0;
+        }
+        .deye-badge {
+            font-size: 11px;
+            font-weight: 600;
+            padding: 2px 8px;
+            border-radius: 10px;
+            background-color: #1f2b21;
+            color: #4caf50;
+            border: 1px solid #2e7d32;
+        }
+        .deye-badge.offline {
+            background-color: #3b1818;
+            color: #ef5350;
+            border-color: #c62828;
+        }
+        .deye-soc-row {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+        }
+        .deye-metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+            margin-top: 12px;
+        }
+        .deye-box {
+            background-color: #252525;
+            border-radius: 10px;
+            padding: 9px 6px;
+            text-align: center;
+        }
+        .deye-box-title {
+            font-size: 10px;
+            color: #9e9e9e;
+            text-transform: uppercase;
+            font-weight: 600;
+            margin-bottom: 4px;
+        }
+        .deye-box-val {
+            font-size: 15px;
+            font-weight: 700;
+            color: #ffffff;
+        }
+        .deye-box-sub {
+            font-size: 11px;
+            color: #b0b0b0;
+            margin-top: 2px;
         }
         .phases-grid {
             display: grid;
@@ -606,6 +757,9 @@ HTML_TEMPLATE = """
             background-color: #4caf50;
             transition: width 0.5s ease;
         }
+        .progress-fill.deye-fill {
+            background-color: #42a5f5;
+        }
         .range-switcher {
             display: flex;
             gap: 8px;
@@ -688,7 +842,7 @@ HTML_TEMPLATE = """
 </head>
 <body>
     <div class="dashboard">
-        <h1>Tesla Powerwall</h1>
+        <h1>Tesla Powerwall & Deye</h1>
 
         <div id="errorBox" class="error {{ '' if error else 'hidden' }}">
             <strong>Помилка отримання даних:</strong><br>
@@ -699,7 +853,7 @@ HTML_TEMPLATE = """
             <!-- ЛІВА КОЛОНКА -->
             <div class="col-left">
                 <div class="card">
-                    <div class="label">Рівень заряду</div>
+                    <div class="label">Рівень заряду Powerwall</div>
                     <div class="value" id="levelVal">{{ data.level }}%</div>
                     <div class="progress-bar">
                         <div class="progress-fill" id="levelBar" style="width: {{ data.level_num }}%;"></div>
@@ -731,6 +885,40 @@ HTML_TEMPLATE = """
                         <div class="label">Ліміт резерву</div>
                         <div class="value small" id="reserveVal">{{ data.reserve }}%</div>
                         <div class="sub-status">Мін. запас</div>
+                    </div>
+                </div>
+
+                <!-- Окрема картка інвертора Deye -->
+                <div class="card">
+                    <div class="deye-header">
+                        <div class="label">Інвертор Deye</div>
+                        <span class="deye-badge {{ '' if data.deye.online else 'offline' }}" id="deyeBadge">
+                            {{ 'Онлайн' if data.deye.online else 'Офлайн' }}
+                        </span>
+                    </div>
+                    <div class="deye-soc-row">
+                        <div class="value" id="deyeSocVal">{{ data.deye.soc }}%</div>
+                        <div class="sub-status" id="deyeBatVVal">{{ data.deye.bat_v }} В</div>
+                    </div>
+                    <div class="progress-bar">
+                        <div class="progress-fill deye-fill" id="deyeSocBar" style="width: {{ data.deye.soc_num }}%;"></div>
+                    </div>
+                    <div class="deye-metrics-grid">
+                        <div class="deye-box">
+                            <div class="deye-box-title">АКБ Deye</div>
+                            <div class="deye-box-val" id="deyeBatWVal">{{ data.deye.bat_w }} Вт</div>
+                            <div class="deye-box-sub {{ data.deye.bat_class }}" id="deyeBatStatus">{{ data.deye.bat_status }}</div>
+                        </div>
+                        <div class="deye-box">
+                            <div class="deye-box-title">Мережа вхід</div>
+                            <div class="deye-box-val" id="deyeGridVVal">{{ data.deye.grid_v }} В</div>
+                            <div class="deye-box-sub" id="deyeGridWVal">{{ data.deye.grid_w }} Вт</div>
+                        </div>
+                        <div class="deye-box">
+                            <div class="deye-box-title">Навантаження</div>
+                            <div class="deye-box-val" id="deyeLoadWVal">{{ data.deye.load_w }} Вт</div>
+                            <div class="deye-box-sub">Вихід Deye</div>
+                        </div>
                     </div>
                 </div>
 
@@ -1021,6 +1209,26 @@ HTML_TEMPLATE = """
 
                 document.getElementById('reserveVal').textContent = payload.reserve + '%';
 
+                // Оновлення картки Deye
+                if (payload.deye) {
+                    const deyeBadge = document.getElementById('deyeBadge');
+                    deyeBadge.textContent = payload.deye.online ? 'Онлайн' : 'Офлайн';
+                    deyeBadge.className = 'deye-badge' + (payload.deye.online ? '' : ' offline');
+
+                    document.getElementById('deyeSocVal').textContent = payload.deye.soc + '%';
+                    document.getElementById('deyeBatVVal').textContent = payload.deye.bat_v + ' В';
+                    document.getElementById('deyeSocBar').style.width = payload.deye.soc_num + '%';
+
+                    document.getElementById('deyeBatWVal').textContent = payload.deye.bat_w + ' Вт';
+                    const deyeBatStatusEl = document.getElementById('deyeBatStatus');
+                    deyeBatStatusEl.textContent = payload.deye.bat_status;
+                    deyeBatStatusEl.className = 'deye-box-sub ' + payload.deye.bat_class;
+
+                    document.getElementById('deyeGridVVal').textContent = payload.deye.grid_v + ' В';
+                    document.getElementById('deyeGridWVal').textContent = payload.deye.grid_w + ' Вт';
+                    document.getElementById('deyeLoadWVal').textContent = payload.deye.load_w + ' Вт';
+                }
+
                 const vL1El = document.getElementById('vL1Val');
                 vL1El.textContent = payload.v_l1 + ' В';
                 vL1El.className = 'phase-val ' + payload.v_l1_class;
@@ -1125,6 +1333,7 @@ def index():
             "p_l1": "—",
             "p_l2": "—",
             "p_l3": "—",
+            "deye": get_deye_snapshot(),
             "energy": {
                 "prev_month_label": "—",
                 "prev_month_kwh": "0.00",
