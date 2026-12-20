@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 import json
 import os
 import sqlite3
@@ -6,6 +7,7 @@ import time
 
 HISTORY_DB_FILE = os.getenv("HISTORY_DB_FILE", "/home/sasha/powerwall/history.db")
 LEGACY_HISTORY_JSON = os.getenv("HISTORY_FILE", "/home/sasha/powerwall/history.json")
+LEGACY_ENERGY_JSON = os.getenv("ENERGY_FILE", "/home/sasha/powerwall/energy_stats.json")
 HISTORY_RETENTION_DAYS = int(os.getenv("HISTORY_RETENTION_DAYS", "30"))
 
 RANGES_SECONDS = {
@@ -31,6 +33,8 @@ def init_history_db():
         try:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
+
+            # 1. Таблиця телеметрії для графіків
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS telemetry_history (
@@ -52,9 +56,27 @@ def init_history_db():
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry_history(ts);"
             )
+
+            # 2. Таблиці лічильників спожитої електроенергії (добові та місячні)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS energy_daily (
+                    day_key TEXT PRIMARY KEY,
+                    kwh REAL NOT NULL DEFAULT 0.0
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS energy_monthly (
+                    month_key TEXT PRIMARY KEY,
+                    kwh REAL NOT NULL DEFAULT 0.0
+                )
+                """
+            )
             conn.commit()
 
-            # Автоматична міграція зі старого history.json, якщо база порожня
+            # Міграція history.json -> telemetry_history (якщо таблиця порожня)
             row = conn.execute("SELECT COUNT(*) AS cnt FROM telemetry_history").fetchone()
             if row and row["cnt"] == 0 and os.path.exists(LEGACY_HISTORY_JSON):
                 try:
@@ -91,8 +113,106 @@ def init_history_db():
                     os.replace(LEGACY_HISTORY_JSON, LEGACY_HISTORY_JSON + ".migrated")
                 except Exception:
                     pass
+
+            # Міграція energy_stats.json -> energy_daily + energy_monthly (якщо таблиці порожні)
+            d_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM energy_daily").fetchone()["cnt"]
+            m_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM energy_monthly").fetchone()["cnt"]
+            if d_cnt == 0 and m_cnt == 0 and os.path.exists(LEGACY_ENERGY_JSON):
+                try:
+                    with open(LEGACY_ENERGY_JSON, "r", encoding="utf-8") as f:
+                        legacy_energy = json.load(f)
+                    if isinstance(legacy_energy, dict):
+                        daily_map = legacy_energy.get("daily", {})
+                        monthly_map = legacy_energy.get("monthly", {})
+
+                        if isinstance(daily_map, dict) and daily_map:
+                            conn.executemany(
+                                "INSERT OR REPLACE INTO energy_daily (day_key, kwh) VALUES (?, ?)",
+                                [(str(k), round(float(v), 6)) for k, v in daily_map.items()]
+                            )
+                        if isinstance(monthly_map, dict) and monthly_map:
+                            conn.executemany(
+                                "INSERT OR REPLACE INTO energy_monthly (month_key, kwh) VALUES (?, ?)",
+                                [(str(k), round(float(v), 6)) for k, v in monthly_map.items()]
+                            )
+                        conn.commit()
+                    os.replace(LEGACY_ENERGY_JSON, LEGACY_ENERGY_JSON + ".migrated")
+                except Exception:
+                    pass
         finally:
             conn.close()
+
+
+def add_energy_delta(day_key, month_key, kwh_delta):
+    if kwh_delta <= 0:
+        return
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO energy_daily (day_key, kwh)
+                VALUES (?, ?)
+                ON CONFLICT(day_key) DO UPDATE SET kwh = ROUND(energy_daily.kwh + excluded.kwh, 6)
+                """,
+                (day_key, round(float(kwh_delta), 6))
+            )
+            conn.execute(
+                """
+                INSERT INTO energy_monthly (month_key, kwh)
+                VALUES (?, ?)
+                ON CONFLICT(month_key) DO UPDATE SET kwh = ROUND(energy_monthly.kwh + excluded.kwh, 6)
+                """,
+                (month_key, round(float(kwh_delta), 6))
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_energy_summary():
+    now = datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    yesterday_dt = now - timedelta(days=1)
+    day_before_dt = now - timedelta(days=2)
+
+    yesterday_str = yesterday_dt.strftime("%Y-%m-%d")
+    day_before_str = day_before_dt.strftime("%Y-%m-%d")
+
+    curr_month_str = now.strftime("%Y-%m")
+    first_day_curr_month = now.replace(day=1)
+    prev_month_dt = first_day_curr_month - timedelta(days=1)
+    prev_month_str = prev_month_dt.strftime("%Y-%m")
+
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            daily_rows = conn.execute(
+                "SELECT day_key, kwh FROM energy_daily WHERE day_key IN (?, ?, ?)",
+                (day_before_str, yesterday_str, today_str)
+            ).fetchall()
+            monthly_rows = conn.execute(
+                "SELECT month_key, kwh FROM energy_monthly WHERE month_key IN (?, ?)",
+                (prev_month_str, curr_month_str)
+            ).fetchall()
+        finally:
+            conn.close()
+
+    d = {r["day_key"]: r["kwh"] for r in daily_rows}
+    m = {r["month_key"]: r["kwh"] for r in monthly_rows}
+
+    return {
+        "prev_month_label": prev_month_dt.strftime("%m.%Y"),
+        "prev_month_kwh": f"{m.get(prev_month_str, 0.0):.2f}",
+        "curr_month_label": now.strftime("%m.%Y"),
+        "curr_month_kwh": f"{m.get(curr_month_str, 0.0):.2f}",
+        "day_before_label": day_before_dt.strftime("%d.%m"),
+        "day_before_kwh": f"{d.get(day_before_str, 0.0):.2f}",
+        "yesterday_label": yesterday_dt.strftime("%d.%m"),
+        "yesterday_kwh": f"{d.get(yesterday_str, 0.0):.2f}",
+        "today_label": now.strftime("%d.%m"),
+        "today_kwh": f"{d.get(today_str, 0.0):.2f}"
+    }
 
 
 def append_history_point(point):

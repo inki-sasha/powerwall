@@ -4,12 +4,14 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime
 import pypowerwall
 from deye_service import get_deye_snapshot
 from history_db import (
+    add_energy_delta,
     append_history_point,
     cleanup_old_history,
+    get_energy_summary,
     get_filtered_history,
     init_history_db
 )
@@ -26,9 +28,6 @@ POWERWALL_POLL_INTERVAL = float(os.getenv("POWERWALL_POLL_INTERVAL", "5.0"))
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "")
 TG_CHAT_ID = os.getenv("TG_CHAT_ID", "")
 
-ENERGY_FILE = os.getenv("ENERGY_FILE", "/home/sasha/powerwall/energy_stats.json")
-
-# Кількість послідовних невдалих опитувань (~5 сек кожне) перед відправкою сповіщення про втрату зв'язку
 COMM_LOSS_STREAK_THRESHOLD = int(os.getenv("COMM_LOSS_STREAK_THRESHOLD", "6"))
 
 
@@ -51,7 +50,6 @@ def _create_powerwall_client():
 pw = _create_powerwall_client()
 init_history_db()
 
-energy_lock = threading.Lock()
 pw_worker_started = False
 pw_worker_lock = threading.Lock()
 
@@ -157,72 +155,6 @@ def voltage_status_class(v):
     return "status-green"
 
 
-def load_json_file(path, default):
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                return data if isinstance(data, type(default)) else default
-        except Exception:
-            return default
-    return default
-
-
-def save_json_file(path, data):
-    try:
-        tmp_file = path + ".tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, separators=(",", ":"))
-        os.replace(tmp_file, path)
-    except Exception:
-        pass
-
-
-energy_stats = load_json_file(ENERGY_FILE, {"daily": {}, "monthly": {}})
-if "daily" not in energy_stats:
-    energy_stats["daily"] = {}
-if "monthly" not in energy_stats:
-    energy_stats["monthly"] = {}
-
-
-def get_energy_summary():
-    now = datetime.now()
-    today_str = now.strftime("%Y-%m-%d")
-    yesterday_dt = now - timedelta(days=1)
-    day_before_dt = now - timedelta(days=2)
-
-    yesterday_str = yesterday_dt.strftime("%Y-%m-%d")
-    day_before_str = day_before_dt.strftime("%Y-%m-%d")
-
-    curr_month_str = now.strftime("%Y-%m")
-    first_day_curr_month = now.replace(day=1)
-    prev_month_dt = first_day_curr_month - timedelta(days=1)
-    prev_month_str = prev_month_dt.strftime("%Y-%m")
-
-    with energy_lock:
-        d = energy_stats.get("daily", {})
-        m = energy_stats.get("monthly", {})
-
-        val_prev_month = m.get(prev_month_str, 0.0)
-        val_curr_month = m.get(curr_month_str, 0.0)
-        val_day_before = d.get(day_before_str, 0.0)
-        val_yesterday = d.get(yesterday_str, 0.0)
-        val_today = d.get(today_str, 0.0)
-
-    return {
-        "prev_month_label": prev_month_dt.strftime("%m.%Y"),
-        "prev_month_kwh": f"{val_prev_month:.2f}",
-        "curr_month_label": now.strftime("%m.%Y"),
-        "curr_month_kwh": f"{val_curr_month:.2f}",
-        "day_before_label": day_before_dt.strftime("%d.%m"),
-        "day_before_kwh": f"{val_day_before:.2f}",
-        "yesterday_label": yesterday_dt.strftime("%d.%m"),
-        "yesterday_kwh": f"{val_yesterday:.2f}",
-        "today_label": now.strftime("%d.%m"),
-        "today_kwh": f"{val_today:.2f}"
-    }
-
-
 def _format_duration(seconds):
     sec = max(1, int(round(seconds)))
     if sec < 60:
@@ -237,7 +169,6 @@ def _format_duration(seconds):
 
 
 def powerwall_worker():
-    tick = 0
     cleanup_tick = 0
     last_grid_online = None
     offline_streak = 0
@@ -246,13 +177,11 @@ def powerwall_worker():
     deye_low_bat_alerted = False
     last_sample_ts = time.time()
 
-    # Стан моніторингу зв'язку з Powerwall
     pw_comm_alerted = False
     pw_fail_streak = 0
     pw_ok_streak = 0
     pw_lost_ts = None
 
-    # Стан моніторингу зв'язку з Deye
     deye_comm_alerted = False
     deye_fail_streak = 0
     deye_ok_streak = 0
@@ -363,19 +292,8 @@ def powerwall_worker():
                 day_key = now_dt.strftime("%Y-%m-%d")
                 month_key = now_dt.strftime("%Y-%m")
 
-                with energy_lock:
-                    energy_stats["daily"][day_key] = round(
-                        energy_stats["daily"].get(day_key, 0.0) + load_kwh_delta, 6
-                    )
-                    energy_stats["monthly"][month_key] = round(
-                        energy_stats["monthly"].get(month_key, 0.0) + load_kwh_delta, 6
-                    )
-                    if len(energy_stats["daily"]) > 40:
-                        for old_k in sorted(energy_stats["daily"].keys())[:-40]:
-                            del energy_stats["daily"][old_k]
-                    if len(energy_stats["monthly"]) > 14:
-                        for old_m in sorted(energy_stats["monthly"].keys())[:-14]:
-                            del energy_stats["monthly"][old_m]
+                # Інкрементальний запис лічильників споживання у SQLite
+                add_energy_delta(day_key, month_key, load_kwh_delta)
 
                 deye_soc_hist = None
                 deye_load_hist = None
@@ -400,19 +318,12 @@ def powerwall_worker():
                     "deye_load": deye_load_hist
                 }
 
-                # Запис точки в SQLite
                 append_history_point(point)
 
                 cleanup_tick += 1
-                if cleanup_tick >= 720:  # раз на ~1 годину чистимо записи старші за HISTORY_RETENTION_DAYS
+                if cleanup_tick >= 720:
                     cleanup_old_history()
                     cleanup_tick = 0
-
-                tick += 1
-                if tick >= 12:
-                    with energy_lock:
-                        save_json_file(ENERGY_FILE, energy_stats)
-                    tick = 0
 
                 if grid_status is not None:
                     gs_str = str(grid_status).upper()
