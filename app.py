@@ -24,6 +24,8 @@ DEYE_IP = "192.168.21.11"
 DEYE_SN = 1292548576
 DEYE_PORT = 8899
 DEYE_SLAVE_ID = 1
+DEYE_POLL_INTERVAL = 5.0       # Інтервал опитування Deye (сек)
+POWERWALL_POLL_INTERVAL = 5.0  # Інтервал опитування Powerwall (сек)
 
 # --- НАЛАШТУВАННЯ TELEGRAM ---
 TG_BOT_TOKEN = "ВАШ_ТОКЕН_БОТА"   # Вставте ваш токен від @BotFather
@@ -34,11 +36,14 @@ LOW_BATTERY_THRESHOLD = 20        # Поріг сповіщення про ни�
 HISTORY_FILE = "/home/sasha/powerwall/history.json"
 ENERGY_FILE = "/home/sasha/powerwall/energy_stats.json"
 MAX_POINTS = 17280  # 24 години при інтервалі 5 секунд (24 * 3600 / 5)
+
 history_lock = threading.Lock()
 energy_lock = threading.Lock()
 deye_lock = threading.Lock()
+workers_started = False
+workers_lock = threading.Lock()
 
-# Кеш останнього стану Deye (оновлюється у фоновому потоці)
+# Кеш останнього стану Deye (оновлюється у власному фоновому потоці)
 deye_state = {
     "online": False,
     "soc": "—",
@@ -237,13 +242,7 @@ if "monthly" not in energy_stats:
 
 
 def get_energy_summary():
-    """Повертає 5 лічильників спожитої будинком електроенергії (кВт·год):
-    1. Попередній місяць
-    2. Поточний місяць
-    3. Позавчора (2 дні тому)
-    4. Вчора (1 день тому)
-    5. Поточна доба (сьогодні)
-    """
+    """Повертає 5 лічильників спожитої будинком електроенергії (кВт·год)."""
     now = datetime.now()
     today_str = now.strftime("%Y-%m-%d")
     yesterday_dt = now - timedelta(days=1)
@@ -306,8 +305,18 @@ def get_filtered_history(range_key="2h"):
     return filtered
 
 
-def background_collector():
-    """Фоновий потік: збирає дані Powerwall та Deye кожні 5 сек."""
+def deye_worker():
+    """Незалежний фоновий потік опитування інвертора Deye."""
+    while True:
+        started_at = time.monotonic()
+        poll_deye()
+        elapsed = time.monotonic() - started_at
+        sleep_time = max(0.5, DEYE_POLL_INTERVAL - elapsed)
+        time.sleep(sleep_time)
+
+
+def powerwall_worker():
+    """Незалежний фоновий потік опитування Powerwall, історії, лічильників та Telegram."""
     tick = 0
     last_grid_online = None
     offline_streak = 0
@@ -316,9 +325,7 @@ def background_collector():
     last_sample_ts = time.time()
 
     while True:
-        # Опитуємо Deye незалежно від Powerwall
-        poll_deye()
-
+        started_at = time.monotonic()
         try:
             level = pw.level()
             power_data = pw.power() or {}
@@ -424,11 +431,25 @@ def background_collector():
         except Exception:
             pass
 
-        time.sleep(5)
+        elapsed = time.monotonic() - started_at
+        sleep_time = max(0.5, POWERWALL_POLL_INTERVAL - elapsed)
+        time.sleep(sleep_time)
 
 
-collector_thread = threading.Thread(target=background_collector, daemon=True)
-collector_thread.start()
+def start_background_workers():
+    """Запускає обидва фонові потоки один раз."""
+    global workers_started
+    with workers_lock:
+        if workers_started:
+            return
+        t_deye = threading.Thread(target=deye_worker, name="DeyePoller", daemon=True)
+        t_pw = threading.Thread(target=powerwall_worker, name="PowerwallPoller", daemon=True)
+        t_deye.start()
+        t_pw.start()
+        workers_started = True
+
+
+start_background_workers()
 
 
 def format_kw(watts):
@@ -789,7 +810,6 @@ HTML_TEMPLATE = """
             background-color: #2e7d32;
             color: #ffffff;
         }
-        /* Збалансована висота графіків під висоту лівої колонки */
         .chart-container-soc {
             position: relative;
             height: 145px;
