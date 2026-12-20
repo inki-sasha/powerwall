@@ -5,3 +5,6 @@ energy_stats.json
 history.json.tmp
 .env
 voltage_settings.json
+history.db
+history.db-wal
+history.db-shm

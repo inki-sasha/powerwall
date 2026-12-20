@@ -7,6 +7,12 @@ import urllib.request
 from datetime import datetime, timedelta
 import pypowerwall
 from deye_service import get_deye_snapshot
+from history_db import (
+    append_history_point,
+    cleanup_old_history,
+    get_filtered_history,
+    init_history_db
+)
 from voltage_settings import load_voltage_settings
 from voltage_automation import VoltageAutomation
 
@@ -20,19 +26,10 @@ POWERWALL_POLL_INTERVAL = float(os.getenv("POWERWALL_POLL_INTERVAL", "5.0"))
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "")
 TG_CHAT_ID = os.getenv("TG_CHAT_ID", "")
 
-HISTORY_FILE = os.getenv("HISTORY_FILE", "/home/sasha/powerwall/history.json")
 ENERGY_FILE = os.getenv("ENERGY_FILE", "/home/sasha/powerwall/energy_stats.json")
-MAX_POINTS = 17280
 
 # Кількість послідовних невдалих опитувань (~5 сек кожне) перед відправкою сповіщення про втрату зв'язку
 COMM_LOSS_STREAK_THRESHOLD = int(os.getenv("COMM_LOSS_STREAK_THRESHOLD", "6"))
-
-RANGES_SECONDS = {
-    "30m": 30 * 60,
-    "2h": 2 * 60 * 60,
-    "8h": 8 * 60 * 60,
-    "24h": 24 * 60 * 60
-}
 
 
 def _create_powerwall_client():
@@ -52,8 +49,8 @@ def _create_powerwall_client():
 
 
 pw = _create_powerwall_client()
+init_history_db()
 
-history_lock = threading.Lock()
 energy_lock = threading.Lock()
 pw_worker_started = False
 pw_worker_lock = threading.Lock()
@@ -181,7 +178,6 @@ def save_json_file(path, data):
         pass
 
 
-history_data = load_json_file(HISTORY_FILE, [])[-MAX_POINTS:]
 energy_stats = load_json_file(ENERGY_FILE, {"daily": {}, "monthly": {}})
 if "daily" not in energy_stats:
     energy_stats["daily"] = {}
@@ -227,27 +223,6 @@ def get_energy_summary():
     }
 
 
-def get_filtered_history(range_key="2h"):
-    seconds = RANGES_SECONDS.get(range_key, 7200)
-    cutoff_ts = time.time() - seconds
-
-    with history_lock:
-        filtered = [p for p in history_data if p.get("ts", 0) >= cutoff_ts]
-        if not filtered and history_data:
-            fallback_count = min(len(history_data), seconds // 5)
-            filtered = history_data[-fallback_count:]
-
-    max_chart_points = 360
-    if len(filtered) > max_chart_points:
-        step = len(filtered) / max_chart_points
-        sampled = [filtered[int(i * step)] for i in range(max_chart_points)]
-        if sampled[-1] != filtered[-1]:
-            sampled.append(filtered[-1])
-        return sampled
-
-    return filtered
-
-
 def _format_duration(seconds):
     sec = max(1, int(round(seconds)))
     if sec < 60:
@@ -263,6 +238,7 @@ def _format_duration(seconds):
 
 def powerwall_worker():
     tick = 0
+    cleanup_tick = 0
     last_grid_online = None
     offline_streak = 0
     online_streak = 0
@@ -347,7 +323,6 @@ def powerwall_worker():
             else:
                 deye_fail_streak += 1
                 deye_ok_streak = 0
-                # Не надсилаємо помилку в перші ~10 сек після рестарту служби, поки потік Deye робить перше опитування
                 min_streak = COMM_LOSS_STREAK_THRESHOLD if deye_seen_online else max(COMM_LOSS_STREAK_THRESHOLD, 6)
                 if deye_fail_streak >= min_streak and not deye_comm_alerted:
                     deye_comm_alerted = True
@@ -425,15 +400,16 @@ def powerwall_worker():
                     "deye_load": deye_load_hist
                 }
 
-                with history_lock:
-                    history_data.append(point)
-                    if len(history_data) > MAX_POINTS:
-                        del history_data[:-MAX_POINTS]
+                # Запис точки в SQLite
+                append_history_point(point)
+
+                cleanup_tick += 1
+                if cleanup_tick >= 720:  # раз на ~1 годину чистимо записи старші за HISTORY_RETENTION_DAYS
+                    cleanup_old_history()
+                    cleanup_tick = 0
 
                 tick += 1
                 if tick >= 12:
-                    with history_lock:
-                        save_json_file(HISTORY_FILE, history_data)
                     with energy_lock:
                         save_json_file(ENERGY_FILE, energy_stats)
                     tick = 0
