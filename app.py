@@ -462,6 +462,7 @@ def get_current_snapshot(range_key="2h"):
     level = pw.level()
     reserve = pw.get_reserve()
     power_data = pw.power() or {}
+    grid_status = pw.grid_status()
     v1, v2, v3, i1, i2, i3, p1, p2, p3 = get_phase_metrics()
     energy_data = get_energy_summary()
     deye_data = get_deye_snapshot()
@@ -481,20 +482,29 @@ def get_current_snapshot(range_key="2h"):
         bat_class = ""
 
     if site_w > 20:
-        site_status = "Імпорт із мережі"
+        site_status = "Імпорт"
         site_class = "status-orange"
     elif site_w < -20:
-        site_status = "Експорт у мережу"
+        site_status = "Експорт"
         site_class = "status-green"
     else:
         site_status = "Не використовується"
         site_class = ""
+
+    pw_online = level is not None
+    if grid_status is not None:
+        gs_str = str(grid_status).upper()
+        grid_online = ("UP" in gs_str) or ("CONNECTED" in gs_str)
+    else:
+        grid_online = pw_online
 
     level_num = round(level, 1) if level is not None else 0
     level_str = f"{level_num}" if level is not None else "—"
     reserve_str = f"{round(reserve)}" if reserve is not None else "—"
 
     return {
+        "pw_online": pw_online,
+        "grid_online": grid_online,
         "level": level_str,
         "level_num": level_num,
         "reserve": reserve_str,
@@ -592,27 +602,17 @@ HTML_TEMPLATE = """
             display: flex;
             flex-direction: column;
         }
-        .grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 12px;
-            margin-bottom: 14px;
-        }
-        .grid .card {
-            margin-bottom: 0;
-            padding: 14px 16px;
-        }
-        /* Картка інвертора Deye */
-        .deye-header {
+        /* Уніфіковані картки систем (Powerwall та Deye) */
+        .sys-header {
             display: flex;
             justify-content: space-between;
             align-items: center;
             margin-bottom: 8px;
         }
-        .deye-header .label {
+        .sys-header .label {
             margin-bottom: 0;
         }
-        .deye-badge {
+        .sys-badge {
             font-size: 11px;
             font-weight: 600;
             padding: 2px 8px;
@@ -621,41 +621,41 @@ HTML_TEMPLATE = """
             color: #4caf50;
             border: 1px solid #2e7d32;
         }
-        .deye-badge.offline {
+        .sys-badge.offline {
             background-color: #3b1818;
             color: #ef5350;
             border-color: #c62828;
         }
-        .deye-soc-row {
+        .sys-soc-row {
             display: flex;
             align-items: baseline;
             justify-content: space-between;
         }
-        .deye-metrics-grid {
+        .sys-metrics-grid {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
             gap: 8px;
             margin-top: 12px;
         }
-        .deye-box {
+        .sys-box {
             background-color: #252525;
             border-radius: 10px;
             padding: 9px 6px;
             text-align: center;
         }
-        .deye-box-title {
+        .sys-box-title {
             font-size: 10px;
             color: #9e9e9e;
             text-transform: uppercase;
             font-weight: 600;
             margin-bottom: 4px;
         }
-        .deye-box-val {
+        .sys-box-val {
             font-size: 15px;
             font-weight: 700;
             color: #ffffff;
         }
-        .deye-box-sub {
+        .sys-box-sub {
             font-size: 11px;
             color: #b0b0b0;
             margin-top: 2px;
@@ -753,9 +753,6 @@ HTML_TEMPLATE = """
             font-size: 28px;
             font-weight: 700;
             color: #ffffff;
-        }
-        .value.small {
-            font-size: 22px;
         }
         .sub-status {
             font-size: 13px;
@@ -874,72 +871,70 @@ HTML_TEMPLATE = """
         <div id="mainContent" class="layout-columns {{ 'hidden' if error else '' }}">
             <!-- ЛІВА КОЛОНКА: Powerwall, Deye та лічильники споживання -->
             <div class="col-left">
+                <!-- Картка Tesla Powerwall (у єдиному стилі з Deye) -->
                 <div class="card">
-                    <div class="label">Рівень заряду Powerwall</div>
-                    <div class="value" id="levelVal">{{ data.level }}%</div>
+                    <div class="sys-header">
+                        <div class="label">Tesla Powerwall</div>
+                        <span class="sys-badge {{ '' if data.pw_online else 'offline' }}" id="pwBadge">
+                            {{ 'Онлайн' if data.pw_online else 'Офлайн' }}
+                        </span>
+                    </div>
+                    <div class="sys-soc-row">
+                        <div class="value" id="levelVal">{{ data.level }}%</div>
+                        <div class="sub-status" id="reserveVal">Резерв: {{ data.reserve }}%</div>
+                    </div>
                     <div class="progress-bar">
                         <div class="progress-fill" id="levelBar" style="width: {{ data.level_num }}%;"></div>
                     </div>
-                </div>
-
-                <div class="grid">
-                    <div class="card">
-                        <div class="label">Будинок</div>
-                        <div class="value small" id="loadVal">{{ data.load_kw }} кВт</div>
-                        <div class="sub-status">Споживання</div>
-                    </div>
-
-                    <div class="card">
-                        <div class="label">Батарея</div>
-                        <div class="value small" id="batVal">{{ data.bat_kw }} кВт</div>
-                        <div class="sub-status {{ data.bat_class }}" id="batStatus">{{ data.bat_status }}</div>
-                    </div>
-                </div>
-
-                <div class="grid">
-                    <div class="card">
-                        <div class="label">Мережа</div>
-                        <div class="value small" id="siteVal">{{ data.site_kw }} кВт</div>
-                        <div class="sub-status {{ data.site_class }}" id="siteStatus">{{ data.site_status }}</div>
-                    </div>
-
-                    <div class="card">
-                        <div class="label">Ліміт резерву</div>
-                        <div class="value small" id="reserveVal">{{ data.reserve }}%</div>
-                        <div class="sub-status">Мін. запас</div>
+                    <div class="sys-metrics-grid">
+                        <div class="sys-box">
+                            <div class="sys-box-title">АКБ Powerwall</div>
+                            <div class="sys-box-val" id="batVal">{{ data.bat_kw }} кВт</div>
+                            <div class="sys-box-sub {{ data.bat_class }}" id="batStatus">{{ data.bat_status }}</div>
+                        </div>
+                        <div class="sys-box">
+                            <div class="sys-box-title">Мережа</div>
+                            <div class="sys-box-val" id="siteVal">{{ data.site_kw }} кВт</div>
+                            <div class="sys-box-sub {{ data.site_class }}" id="siteStatus">{{ data.site_status }}</div>
+                        </div>
+                        <div class="sys-box">
+                            <div class="sys-box-title">Будинок</div>
+                            <div class="sys-box-val" id="loadVal">{{ data.load_kw }} кВт</div>
+                            <div class="sys-box-sub">Споживання</div>
+                        </div>
                     </div>
                 </div>
 
-                <!-- Окрема картка інвертора Deye -->
+                <!-- Картка інвертора Deye -->
                 <div class="card">
-                    <div class="deye-header">
+                    <div class="sys-header">
                         <div class="label">Інвертор Deye</div>
-                        <span class="deye-badge {{ '' if data.deye.online else 'offline' }}" id="deyeBadge">
+                        <span class="sys-badge {{ '' if data.deye.online else 'offline' }}" id="deyeBadge">
                             {{ 'Онлайн' if data.deye.online else 'Офлайн' }}
                         </span>
                     </div>
-                    <div class="deye-soc-row">
+                    <div class="sys-soc-row">
                         <div class="value" id="deyeSocVal">{{ data.deye.soc }}%</div>
                         <div class="sub-status" id="deyeBatVVal">{{ data.deye.bat_v }} В</div>
                     </div>
                     <div class="progress-bar">
                         <div class="progress-fill deye-fill" id="deyeSocBar" style="width: {{ data.deye.soc_num }}%;"></div>
                     </div>
-                    <div class="deye-metrics-grid">
-                        <div class="deye-box">
-                            <div class="deye-box-title">АКБ Deye</div>
-                            <div class="deye-box-val" id="deyeBatWVal">{{ data.deye.bat_w }} Вт</div>
-                            <div class="deye-box-sub {{ data.deye.bat_class }}" id="deyeBatStatus">{{ data.deye.bat_status }}</div>
+                    <div class="sys-metrics-grid">
+                        <div class="sys-box">
+                            <div class="sys-box-title">АКБ Deye</div>
+                            <div class="sys-box-val" id="deyeBatWVal">{{ data.deye.bat_w }} Вт</div>
+                            <div class="sys-box-sub {{ data.deye.bat_class }}" id="deyeBatStatus">{{ data.deye.bat_status }}</div>
                         </div>
-                        <div class="deye-box">
-                            <div class="deye-box-title">Мережа вхід</div>
-                            <div class="deye-box-val" id="deyeGridVVal">{{ data.deye.grid_v }} В</div>
-                            <div class="deye-box-sub" id="deyeGridWVal">{{ data.deye.grid_w }} Вт</div>
+                        <div class="sys-box">
+                            <div class="sys-box-title">Мережа вхід</div>
+                            <div class="sys-box-val" id="deyeGridVVal">{{ data.deye.grid_v }} В</div>
+                            <div class="sys-box-sub" id="deyeGridWVal">{{ data.deye.grid_w }} Вт</div>
                         </div>
-                        <div class="deye-box">
-                            <div class="deye-box-title">Навантаження</div>
-                            <div class="deye-box-val" id="deyeLoadWVal">{{ data.deye.load_w }} Вт</div>
-                            <div class="deye-box-sub">Вихід Deye</div>
+                        <div class="sys-box">
+                            <div class="sys-box-title">Навантаження</div>
+                            <div class="sys-box-val" id="deyeLoadWVal">{{ data.deye.load_w }} Вт</div>
+                            <div class="sys-box-sub">Вихід Deye</div>
                         </div>
                     </div>
                 </div>
@@ -1211,27 +1206,32 @@ HTML_TEMPLATE = """
                 document.getElementById('mainContent').classList.remove('hidden');
                 document.getElementById('liveDot').classList.remove('offline');
 
-                document.getElementById('levelVal').textContent = payload.level + '%';
-                document.getElementById('levelBar').style.width = payload.level_num + '%';
-                document.getElementById('loadVal').textContent = payload.load_kw + ' кВт';
-                document.getElementById('batVal').textContent = payload.bat_kw + ' кВт';
+                // Оновлення картки Powerwall
+                const pwBadge = document.getElementById('pwBadge');
+                pwBadge.textContent = payload.pw_online ? 'Онлайн' : 'Офлайн';
+                pwBadge.className = 'sys-badge' + (payload.pw_online ? '' : ' offline');
 
+                document.getElementById('levelVal').textContent = payload.level + '%';
+                document.getElementById('reserveVal').textContent = 'Резерв: ' + payload.reserve + '%';
+                document.getElementById('levelBar').style.width = payload.level_num + '%';
+
+                document.getElementById('batVal').textContent = payload.bat_kw + ' кВт';
                 const batStatusEl = document.getElementById('batStatus');
                 batStatusEl.textContent = payload.bat_status;
-                batStatusEl.className = 'sub-status ' + payload.bat_class;
+                batStatusEl.className = 'sys-box-sub ' + payload.bat_class;
 
                 document.getElementById('siteVal').textContent = payload.site_kw + ' кВт';
                 const siteStatusEl = document.getElementById('siteStatus');
                 siteStatusEl.textContent = payload.site_status;
-                siteStatusEl.className = 'sub-status ' + payload.site_class;
+                siteStatusEl.className = 'sys-box-sub ' + payload.site_class;
 
-                document.getElementById('reserveVal').textContent = payload.reserve + '%';
+                document.getElementById('loadVal').textContent = payload.load_kw + ' кВт';
 
                 // Оновлення картки Deye
                 if (payload.deye) {
                     const deyeBadge = document.getElementById('deyeBadge');
                     deyeBadge.textContent = payload.deye.online ? 'Онлайн' : 'Офлайн';
-                    deyeBadge.className = 'deye-badge' + (payload.deye.online ? '' : ' offline');
+                    deyeBadge.className = 'sys-badge' + (payload.deye.online ? '' : ' offline');
 
                     document.getElementById('deyeSocVal').textContent = payload.deye.soc + '%';
                     document.getElementById('deyeBatVVal').textContent = payload.deye.bat_v + ' В';
@@ -1240,7 +1240,7 @@ HTML_TEMPLATE = """
                     document.getElementById('deyeBatWVal').textContent = payload.deye.bat_w + ' Вт';
                     const deyeBatStatusEl = document.getElementById('deyeBatStatus');
                     deyeBatStatusEl.textContent = payload.deye.bat_status;
-                    deyeBatStatusEl.className = 'deye-box-sub ' + payload.deye.bat_class;
+                    deyeBatStatusEl.className = 'sys-box-sub ' + payload.deye.bat_class;
 
                     document.getElementById('deyeGridVVal').textContent = payload.deye.grid_v + ' В';
                     document.getElementById('deyeGridWVal').textContent = payload.deye.grid_w + ' Вт';
@@ -1329,6 +1329,8 @@ def index():
         )
     except Exception as e:
         empty_data = {
+            "pw_online": False,
+            "grid_online": False,
             "level": "—",
             "level_num": 0,
             "reserve": "—",
