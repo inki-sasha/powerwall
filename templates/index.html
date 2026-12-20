@@ -247,7 +247,7 @@
                     <div id="reserveFeedback" class="reserve-feedback hidden"></div>
                 </div>
 
-                <div class="label voltage-section-label">Параметри автоматизації за напругою L1</div>
+                <div class="label voltage-section-label">Параметри автоматизації та сповіщень</div>
                 <form class="voltage-control" onsubmit="saveVoltageSettings(event)">
                     <div class="voltage-field-row">
                         <label for="minReservePctInput">Мінімальний рівень заряду (резерв для Off-Grid)</label>
@@ -294,6 +294,22 @@
                         <div class="voltage-input-wrap">
                             <input type="number" id="offgridExitVInput" step="0.5" min="100" max="270" value="{{ data.voltage_settings.offgrid_exit_v }}" required>
                             <span>В</span>
+                        </div>
+                    </div>
+
+                    <div class="voltage-field-row">
+                        <label for="pwLowBatPctInput">Поріг сповіщення про низький заряд Powerwall</label>
+                        <div class="voltage-input-wrap">
+                            <input type="number" id="pwLowBatPctInput" step="1" min="0" max="100" value="{{ data.voltage_settings.pw_low_bat_pct }}" required>
+                            <span>%</span>
+                        </div>
+                    </div>
+
+                    <div class="voltage-field-row">
+                        <label for="deyeLowBatPctInput">Поріг сповіщення про низький заряд Deye</label>
+                        <div class="voltage-input-wrap">
+                            <input type="number" id="deyeLowBatPctInput" step="1" min="0" max="100" value="{{ data.voltage_settings.deye_low_bat_pct }}" required>
+                            <span>%</span>
                         </div>
                     </div>
 

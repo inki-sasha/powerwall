@@ -6,10 +6,9 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 import pypowerwall
-
 from deye_service import get_deye_snapshot
-from voltage_automation import VoltageAutomation
 from voltage_settings import load_voltage_settings
+from voltage_automation import VoltageAutomation
 
 PW_HOST = os.getenv("PW_HOST", "192.168.91.1")
 PW_PASSWORD = os.getenv("PW_PASSWORD", "")
@@ -20,7 +19,6 @@ POWERWALL_POLL_INTERVAL = float(os.getenv("POWERWALL_POLL_INTERVAL", "5.0"))
 
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "")
 TG_CHAT_ID = os.getenv("TG_CHAT_ID", "")
-LOW_BATTERY_THRESHOLD = float(os.getenv("LOW_BATTERY_THRESHOLD", "20"))
 
 HISTORY_FILE = os.getenv("HISTORY_FILE", "/home/sasha/powerwall/history.json")
 ENERGY_FILE = os.getenv("ENERGY_FILE", "/home/sasha/powerwall/energy_stats.json")
@@ -34,31 +32,28 @@ RANGES_SECONDS = {
 }
 
 
-def create_powerwall_client():
-    rsa_path = PW_RSA_KEY_PATH if (PW_RSA_KEY_PATH and os.path.exists(PW_RSA_KEY_PATH)) else None
-    try:
-        return pypowerwall.Powerwall(
-            host=PW_HOST,
-            password=PW_PASSWORD,
-            email=PW_EMAIL,
-            gw_pwd=PW_GW_PWD,
-            rsa_key_path=rsa_path
-        )
-    except TypeError:
-        return pypowerwall.Powerwall(
-            host=PW_HOST,
-            password=PW_PASSWORD,
-            email=PW_EMAIL,
-            gw_pwd=PW_GW_PWD
-        )
+def _create_powerwall_client():
+    kwargs = {
+        "host": PW_HOST,
+        "password": PW_PASSWORD,
+        "email": PW_EMAIL,
+        "gw_pwd": PW_GW_PWD
+    }
+    if PW_RSA_KEY_PATH and os.path.exists(PW_RSA_KEY_PATH):
+        for param_name in ("rsa_key_path", "key_path"):
+            try:
+                return pypowerwall.Powerwall(**kwargs, **{param_name: PW_RSA_KEY_PATH})
+            except TypeError:
+                continue
+    return pypowerwall.Powerwall(**kwargs)
 
 
-pw = create_powerwall_client()
+pw = _create_powerwall_client()
 
 history_lock = threading.Lock()
 energy_lock = threading.Lock()
-worker_lock = threading.Lock()
-worker_started = False
+pw_worker_started = False
+pw_worker_lock = threading.Lock()
 
 
 def send_telegram(text):
@@ -87,24 +82,25 @@ def send_telegram(text):
 automation = VoltageAutomation(pw, send_telegram)
 
 
-def set_powerwall_reserve(new_reserve):
+def set_powerwall_reserve(target_reserve):
     try:
-        val = int(round(float(new_reserve)))
+        target = int(round(float(target_reserve)))
     except (TypeError, ValueError):
         return False, "Некоректне значення резерву"
 
-    if val < 0 or val > 100:
-        return False, "Резерв має бути в межах від 0 до 100%"
+    if target < 0 or target > 100:
+        return False, "Значення резерву має бути в межах від 0 до 100%"
 
     try:
         if hasattr(pw, "set_reserve"):
-            pw.set_reserve(val)
-            automation.charge_paused = False
-            automation.saved_reserve = None
-            return True, f"Ліміт резерву встановлено на {val}%"
-        return False, "Метод set_reserve не підтримується поточною версією pypowerwall"
+            pw.set_reserve(target)
+        elif hasattr(pw, "tedapi") and pw.tedapi and hasattr(pw.tedapi, "set_reserve"):
+            pw.tedapi.set_reserve(target)
+        else:
+            return False, "Метод set_reserve недоступний у поточній версії pypowerwall"
+        return True, f"Ліміт резерву встановлено на {target}%"
     except Exception as e:
-        return False, f"Помилка зміни резерву: {e}"
+        return False, f"Помилка встановлення резерву: {e}"
 
 
 def get_phase_metrics():
@@ -254,7 +250,8 @@ def powerwall_worker():
     last_grid_online = None
     offline_streak = 0
     online_streak = 0
-    low_bat_alerted = False
+    pw_low_bat_alerted = False
+    deye_low_bat_alerted = False
     last_sample_ts = time.time()
 
     while True:
@@ -265,14 +262,29 @@ def powerwall_worker():
             power_data = pw.power() or {}
             grid_status = pw.grid_status()
             v1, v2, v3, _, _, _, _, _, _ = get_phase_metrics()
-            deye_now = get_deye_snapshot()
-
+            deye_snap = get_deye_snapshot()
             v_settings = load_voltage_settings()
+
+            # Автоматизація керування за напругою фази L1
             automation.step(v1, level, reserve, v_settings)
 
             now_float = time.time()
             dt_sec = max(0.0, min(now_float - last_sample_ts, 30.0))
             last_sample_ts = now_float
+
+            # --- Сповіщення про низький заряд DEYE ---
+            deye_low_thresh = float(v_settings.get("deye_low_bat_pct", 20))
+            if deye_snap.get("online"):
+                deye_soc_val = float(deye_snap.get("soc_num", 0))
+                if deye_soc_val <= deye_low_thresh and not deye_low_bat_alerted:
+                    deye_low_bat_alerted = True
+                    send_telegram(
+                        f"🪫 <b>Низький заряд Deye: {int(round(deye_soc_val))}%</b> (поріг {int(round(deye_low_thresh))}%)\n"
+                        f"⚡ Напруга АКБ Deye: <b>{deye_snap.get('bat_v', '—')} В</b>\n"
+                        f"🔌 Навантаження Deye: <b>{deye_snap.get('load_w', '—')} Вт</b>"
+                    )
+                elif deye_soc_val >= (deye_low_thresh + 5) and deye_low_bat_alerted:
+                    deye_low_bat_alerted = False
 
             if level is not None:
                 site_w = power_data.get("site", 0) or 0
@@ -298,17 +310,17 @@ def powerwall_worker():
                         for old_m in sorted(energy_stats["monthly"].keys())[:-14]:
                             del energy_stats["monthly"][old_m]
 
-                deye_soc_pt = deye_now["soc_num"] if deye_now.get("online") else None
-                deye_load_pt = None
-                if deye_now.get("online"):
+                deye_soc_hist = None
+                deye_load_hist = None
+                if deye_snap.get("online"):
+                    deye_soc_hist = deye_snap.get("soc_num")
                     try:
-                        deye_load_pt = round(float(deye_now.get("load_w", 0)) / 1000.0, 2)
+                        deye_load_hist = round(float(deye_snap.get("load_w", 0)) / 1000.0, 2)
                     except (TypeError, ValueError):
-                        deye_load_pt = None
+                        deye_load_hist = None
 
-                now_ts = int(now_float)
                 point = {
-                    "ts": now_ts,
+                    "ts": int(now_float),
                     "time": now_dt.strftime("%H:%M:%S"),
                     "level": round(level, 1),
                     "load": round(abs(load_w) / 1000, 2),
@@ -317,14 +329,14 @@ def powerwall_worker():
                     "v1": v1,
                     "v2": v2,
                     "v3": v3,
-                    "deye_soc": deye_soc_pt,
-                    "deye_load": deye_load_pt
+                    "deye_soc": deye_soc_hist,
+                    "deye_load": deye_load_hist
                 }
 
                 with history_lock:
                     history_data.append(point)
                     if len(history_data) > MAX_POINTS:
-                        del history_data[:len(history_data) - MAX_POINTS]
+                        del history_data[:-MAX_POINTS]
 
                 tick += 1
                 if tick >= 12:
@@ -365,14 +377,16 @@ def powerwall_worker():
                         offline_streak = 0
                         online_streak = 0
 
-                if level <= LOW_BATTERY_THRESHOLD and not low_bat_alerted:
-                    low_bat_alerted = True
+                # --- Сповіщення про низький заряд POWERWALL ---
+                pw_low_thresh = float(v_settings.get("pw_low_bat_pct", 20))
+                if level <= pw_low_thresh and not pw_low_bat_alerted:
+                    pw_low_bat_alerted = True
                     send_telegram(
-                        f"🪫 <b>Низький заряд Powerwall: {round(level, 1)}%</b>\n"
+                        f"🪫 <b>Низький заряд Powerwall: {round(level, 1)}%</b> (поріг {int(round(pw_low_thresh))}%)\n"
                         f"🏠 Споживання будинку: <b>{round(abs(load_w)/1000, 2)} кВт</b>"
                     )
-                elif level >= (LOW_BATTERY_THRESHOLD + 5) and low_bat_alerted:
-                    low_bat_alerted = False
+                elif level >= (pw_low_thresh + 5) and pw_low_bat_alerted:
+                    pw_low_bat_alerted = False
 
         except Exception:
             pass
@@ -383,13 +397,13 @@ def powerwall_worker():
 
 
 def start_powerwall_worker():
-    global worker_started
-    with worker_lock:
-        if worker_started:
+    global pw_worker_started
+    with pw_worker_lock:
+        if pw_worker_started:
             return
-        t = threading.Thread(target=powerwall_worker, name="PowerwallPoller", daemon=True)
-        t.start()
-        worker_started = True
+        t_pw = threading.Thread(target=powerwall_worker, name="PowerwallPoller", daemon=True)
+        t_pw.start()
+        pw_worker_started = True
 
 
 def format_kw(watts):
@@ -402,7 +416,6 @@ def get_current_snapshot(range_key="2h"):
     level = pw.level()
     reserve = pw.get_reserve()
     power_data = pw.power() or {}
-    grid_status = pw.grid_status()
     v1, v2, v3, i1, i2, i3, p1, p2, p3 = get_phase_metrics()
     energy_data = get_energy_summary()
     deye_data = get_deye_snapshot()
@@ -437,13 +450,8 @@ def get_current_snapshot(range_key="2h"):
     reserve_num = int(round(reserve)) if reserve is not None else 0
     reserve_str = f"{reserve_num}" if reserve is not None else "—"
 
-    gs_str = str(grid_status).upper() if grid_status is not None else ""
-    grid_online = ("UP" in gs_str) or ("CONNECTED" in gs_str)
-
     return {
         "pw_online": pw_online,
-        "grid_online": grid_online,
-        "automation": automation.get_state(),
         "level": level_str,
         "level_num": level_num,
         "reserve": reserve_str,
@@ -469,6 +477,8 @@ def get_current_snapshot(range_key="2h"):
         "p_l3": f"{p3:.2f}" if p3 is not None else "—",
         "deye": deye_data,
         "energy": energy_data,
+        "automation": automation.get_state(),
+        "voltage_settings": load_voltage_settings(),
         "history": get_filtered_history(range_key),
         "updated_at": datetime.now().strftime("%H:%M:%S")
     }

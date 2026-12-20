@@ -23,4 +23,4 @@ print(f"Рівень заряду: {pw.level()}%")
 print(f"Поточний режим: {pw.get_mode()}")
 print(f"Встановлений резерв: {pw.get_reserve()}%")
 print("Потужність (Вт):", pw.power())  # site, battery, load, solar
-#print(pw.vitals())
+print(pw.vitals())

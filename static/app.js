@@ -176,6 +176,8 @@ const chargeStopVInput = document.getElementById('chargeStopVInput');
 const chargeStartVInput = document.getElementById('chargeStartVInput');
 const offgridEnterVInput = document.getElementById('offgridEnterVInput');
 const offgridExitVInput = document.getElementById('offgridExitVInput');
+const pwLowBatPctInput = document.getElementById('pwLowBatPctInput');
+const deyeLowBatPctInput = document.getElementById('deyeLowBatPctInput');
 const voltageFeedback = document.getElementById('voltageFeedback');
 
 [
@@ -184,7 +186,9 @@ const voltageFeedback = document.getElementById('voltageFeedback');
     chargeStopVInput,
     chargeStartVInput,
     offgridEnterVInput,
-    offgridExitVInput
+    offgridExitVInput,
+    pwLowBatPctInput,
+    deyeLowBatPctInput
 ].forEach((el) => {
     if (el) {
         el.addEventListener('input', () => {
@@ -201,6 +205,8 @@ function populateVoltageInputs(vs) {
     if (chargeStartVInput && vs.charge_start_v !== undefined) chargeStartVInput.value = vs.charge_start_v;
     if (offgridEnterVInput && vs.offgrid_enter_v !== undefined) offgridEnterVInput.value = vs.offgrid_enter_v;
     if (offgridExitVInput && vs.offgrid_exit_v !== undefined) offgridExitVInput.value = vs.offgrid_exit_v;
+    if (pwLowBatPctInput && vs.pw_low_bat_pct !== undefined) pwLowBatPctInput.value = vs.pw_low_bat_pct;
+    if (deyeLowBatPctInput && vs.deye_low_bat_pct !== undefined) deyeLowBatPctInput.value = vs.deye_low_bat_pct;
 }
 
 function lockSettingsModal() {
@@ -354,7 +360,9 @@ async function saveVoltageSettings(event) {
         charge_stop_v: Number(chargeStopVInput.value),
         charge_start_v: Number(chargeStartVInput.value),
         offgrid_enter_v: Number(offgridEnterVInput.value),
-        offgrid_exit_v: Number(offgridExitVInput.value)
+        offgrid_exit_v: Number(offgridExitVInput.value),
+        pw_low_bat_pct: Number(pwLowBatPctInput.value),
+        deye_low_bat_pct: Number(deyeLowBatPctInput.value)
     };
 
     btn.disabled = true;
