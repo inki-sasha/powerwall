@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tesla Powerwall & Deye — Моніторинг</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div class="dashboard">
+        <h1>Tesla Powerwall & Deye</h1>
+
+        <div id="errorBox" class="error {{ '' if error else 'hidden' }}">
+            <strong>Помилка отримання даних:</strong><br>
+            <span id="errorText">{{ error or '' }}</span>
+        </div>
+
+        <div id="mainContent" class="layout-columns {{ 'hidden' if error else '' }}">
+            <!-- ЛІВА КОЛОНКА: Фази, Powerwall, Deye та лічильники споживання -->
+            <div class="col-left">
+                <!-- Напруга, струм та потужність по трьох фазах шлюзу -->
+                <div class="card">
+                    <div class="label">Мережа по фазах (напруга / струм / потужність)</div>
+                    <div class="phases-grid">
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L1</div>
+                            <div class="phase-val {{ data.v_l1_class }}" id="vL1Val">{{ data.v_l1 }} В</div>
+                            <div class="phase-amp" id="iL1Val">{{ data.i_l1 }} А</div>
+                            <div class="phase-pwr" id="pL1Val">{{ data.p_l1 }} кВт</div>
+                        </div>
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L2</div>
+                            <div class="phase-val {{ data.v_l2_class }}" id="vL2Val">{{ data.v_l2 }} В</div>
+                            <div class="phase-amp" id="iL2Val">{{ data.i_l2 }} А</div>
+                            <div class="phase-pwr" id="pL2Val">{{ data.p_l2 }} кВт</div>
+                        </div>
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L3</div>
+                            <div class="phase-val {{ data.v_l3_class }}" id="vL3Val">{{ data.v_l3 }} В</div>
+                            <div class="phase-amp" id="iL3Val">{{ data.i_l3 }} А</div>
+                            <div class="phase-pwr" id="pL3Val">{{ data.p_l3 }} кВт</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Картка Tesla Powerwall -->
+                <div class="card">
+                    <div class="sys-header">
+                        <div class="label">Tesla Powerwall</div>
+                        <span class="sys-badge {{ '' if data.pw_online else 'offline' }}" id="pwBadge">
+                            {{ 'Онлайн' if data.pw_online else 'Офлайн' }}
+                        </span>
+                    </div>
+                    <div class="sys-soc-row">
+                        <div class="value" id="levelVal">{{ data.level }}%</div>
+                        <div class="sub-status" id="reserveVal">Резерв: {{ data.reserve }}%</div>
+                    </div>
+                    <div class="progress-bar">
+                        <div class="progress-fill" id="levelBar" style="width: {{ data.level_num }}%;"></div>
+                    </div>
+
+                    <!-- Керування лімітом резерву -->
+                    <div class="reserve-control">
+                        <div class="reserve-control-top">
+                            <span>Ліміт резерву: <strong id="reserveSliderLabel">{{ data.reserve }}%</strong></span>
+                            <div class="reserve-presets">
+                                <button type="button" class="preset-btn" onclick="setReservePreset(20)">20%</button>
+                                <button type="button" class="preset-btn" onclick="setReservePreset(50)">50%</button>
+                                <button type="button" class="preset-btn" onclick="setReservePreset(80)">80%</button>
+                                <button type="button" class="preset-btn" onclick="setReservePreset(100)">100%</button>
+                            </div>
+                        </div>
+                        <div class="reserve-slider-row">
+                            <input type="range" id="reserveSlider" min="0" max="100" step="5" value="{{ data.reserve_num }}">
+                            <button type="button" id="applyReserveBtn" class="apply-btn" onclick="applyReserve()">Задати</button>
+                        </div>
+                        <div id="reserveFeedback" class="reserve-feedback hidden"></div>
+                    </div>
+
+                    <div class="sys-metrics-grid">
+                        <div class="sys-box">
+                            <div class="sys-box-title">АКБ Powerwall</div>
+                            <div class="sys-box-val" id="batVal">{{ data.bat_kw }} кВт</div>
+                            <div class="sys-box-sub {{ data.bat_class }}" id="batStatus">{{ data.bat_status }}</div>
+                        </div>
+                        <div class="sys-box">
+                            <div class="sys-box-title">Мережа</div>
+                            <div class="sys-box-val" id="siteVal">{{ data.site_kw }} кВт</div>
+                            <div class="sys-box-sub {{ data.site_class }}" id="siteStatus">{{ data.site_status }}</div>
+                        </div>
+                        <div class="sys-box">
+                            <div class="sys-box-title">Будинок</div>
+                            <div class="sys-box-val" id="loadVal">{{ data.load_kw }} кВт</div>
+                            <div class="sys-box-sub">Споживання</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Картка інвертора Deye -->
+                <div class="card">
+                    <div class="sys-header">
+                        <div class="label">Інвертор Deye</div>
+                        <span class="sys-badge {{ '' if data.deye.online else 'offline' }}" id="deyeBadge">
+                            {{ 'Онлайн' if data.deye.online else 'Офлайн' }}
+                        </span>
+                    </div>
+                    <div class="sys-soc-row">
+                        <div class="value" id="deyeSocVal">{{ data.deye.soc }}%</div>
+                        <div class="sub-status" id="deyeBatVVal">{{ data.deye.bat_v }} В</div>
+                    </div>
+                    <div class="progress-bar">
+                        <div class="progress-fill deye-fill" id="deyeSocBar" style="width: {{ data.deye.soc_num }}%;"></div>
+                    </div>
+                    <div class="sys-metrics-grid">
+                        <div class="sys-box">
+                            <div class="sys-box-title">АКБ Deye</div>
+                            <div class="sys-box-val" id="deyeBatWVal">{{ data.deye.bat_w }} Вт</div>
+                            <div class="sys-box-sub {{ data.deye.bat_class }}" id="deyeBatStatus">{{ data.deye.bat_status }}</div>
+                        </div>
+                        <div class="sys-box">
+                            <div class="sys-box-title">Мережа вхід</div>
+                            <div class="sys-box-val" id="deyeGridVVal">{{ data.deye.grid_v }} В</div>
+                            <div class="sys-box-sub" id="deyeGridWVal">{{ data.deye.grid_w }} Вт</div>
+                        </div>
+                        <div class="sys-box">
+                            <div class="sys-box-title">Навантаження</div>
+                            <div class="sys-box-val" id="deyeLoadWVal">{{ data.deye.load_w }} Вт</div>
+                            <div class="sys-box-sub">Вихід Deye</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 5 лічильників спожитої електроенергії (кВт·год) -->
+                <div class="card card-grow">
+                    <div class="label">Спожито електроенергії будинком (кВт·год)</div>
+                    <div class="energy-top-grid">
+                        <div class="energy-box">
+                            <div class="energy-title">Попередній місяць</div>
+                            <div class="energy-sub" id="prevMonthLbl">{{ data.energy.prev_month_label }}</div>
+                            <div class="energy-val"><span id="prevMonthVal">{{ data.energy.prev_month_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                        <div class="energy-box">
+                            <div class="energy-title">Поточний місяць</div>
+                            <div class="energy-sub" id="currMonthLbl">{{ data.energy.curr_month_label }}</div>
+                            <div class="energy-val"><span id="currMonthVal">{{ data.energy.curr_month_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                    </div>
+                    <div class="energy-bottom-grid">
+                        <div class="energy-box">
+                            <div class="energy-title">Позавчора</div>
+                            <div class="energy-sub" id="dayBeforeLbl">{{ data.energy.day_before_label }}</div>
+                            <div class="energy-val"><span id="dayBeforeVal">{{ data.energy.day_before_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                        <div class="energy-box">
+                            <div class="energy-title">Вчора</div>
+                            <div class="energy-sub" id="yesterdayLbl">{{ data.energy.yesterday_label }}</div>
+                            <div class="energy-val"><span id="yesterdayVal">{{ data.energy.yesterday_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                        <div class="energy-box highlight">
+                            <div class="energy-title">Поточна доба</div>
+                            <div class="energy-sub" id="todayLbl">{{ data.energy.today_label }}</div>
+                            <div class="energy-val"><span id="todayVal">{{ data.energy.today_kwh }}</span> <span class="energy-unit">кВт·год</span></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ПРАВА КОЛОНКА: Перемикач діапазону та всі графіки -->
+            <div class="col-right">
+                <div class="range-switcher">
+                    <button type="button" class="range-btn" data-range="30m" onclick="setRange('30m')">30 хв</button>
+                    <button type="button" class="range-btn active" data-range="2h" onclick="setRange('2h')">2 год</button>
+                    <button type="button" class="range-btn" data-range="8h" onclick="setRange('8h')">8 год</button>
+                    <button type="button" class="range-btn" data-range="24h" onclick="setRange('24h')">24 год</button>
+                </div>
+
+                <div class="card">
+                    <div class="label">Історія заряду батарей (%)</div>
+                    <div class="chart-container-soc">
+                        <canvas id="socChart"></canvas>
+                    </div>
+                </div>
+
+                <div class="card card-grow">
+                    <div class="label">Потужність (кВт)</div>
+                    <div class="chart-container-power">
+                        <canvas id="powerChart"></canvas>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="label">Напруга по фазах (В)</div>
+                    <div class="chart-container-voltage">
+                        <canvas id="voltageChart"></canvas>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="footer">
+            <span id="liveDot" class="live-dot"></span>
+            <span id="syncStatus">Живе оновлення кожні 5 сек. • Оновлено о {{ data.updated_at }}</span>
+        </div>
+    </div>
+
+    <script>
+        window.INITIAL_HISTORY = {{ history_json | safe }};
+    </script>
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

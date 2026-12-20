@@ -1,0 +1,389 @@
+* {
+    box-sizing: border-box;
+}
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: #121212;
+    color: #ffffff;
+    margin: 0;
+    padding: 20px;
+    display: flex;
+    justify-content: center;
+}
+.dashboard {
+    width: 100%;
+    max-width: 1260px;
+}
+h1 {
+    font-size: 22px;
+    font-weight: 600;
+    margin-top: 0;
+    margin-bottom: 18px;
+    text-align: center;
+    color: #e0e0e0;
+}
+.layout-columns {
+    display: grid;
+    grid-template-columns: minmax(340px, 450px) 1fr;
+    gap: 18px;
+    align-items: stretch;
+}
+.col-left, .col-right {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+@media (max-width: 900px) {
+    .layout-columns {
+        grid-template-columns: 1fr;
+    }
+    .dashboard {
+        max-width: 600px;
+    }
+}
+.card {
+    background-color: #1e1e1e;
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+.col-left > .card:last-child,
+.col-right > .card:last-child {
+    margin-bottom: 0;
+}
+.card-grow {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+/* Уніфіковані картки систем (Powerwall та Deye) */
+.sys-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+}
+.sys-header .label {
+    margin-bottom: 0;
+}
+.sys-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background-color: #1f2b21;
+    color: #4caf50;
+    border: 1px solid #2e7d32;
+}
+.sys-badge.offline {
+    background-color: #3b1818;
+    color: #ef5350;
+    border-color: #c62828;
+}
+.sys-soc-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+}
+.sys-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 12px;
+}
+.sys-box {
+    background-color: #252525;
+    border-radius: 10px;
+    padding: 9px 6px;
+    text-align: center;
+}
+.sys-box-title {
+    font-size: 10px;
+    color: #9e9e9e;
+    text-transform: uppercase;
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+.sys-box-val {
+    font-size: 15px;
+    font-weight: 700;
+    color: #ffffff;
+}
+.sys-box-sub {
+    font-size: 11px;
+    color: #b0b0b0;
+    margin-top: 2px;
+}
+/* Панель керування лімітом резерву */
+.reserve-control {
+    background-color: #252525;
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-top: 12px;
+}
+.reserve-control-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #b0b0b0;
+    margin-bottom: 8px;
+}
+.reserve-control-top strong {
+    color: #ffffff;
+}
+.reserve-presets {
+    display: flex;
+    gap: 4px;
+}
+.preset-btn {
+    background-color: #333333;
+    color: #e0e0e0;
+    border: 1px solid #444;
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s;
+}
+.preset-btn:hover {
+    background-color: #444444;
+}
+.reserve-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.reserve-slider-row input[type="range"] {
+    flex: 1;
+    accent-color: #4caf50;
+    cursor: pointer;
+}
+.apply-btn {
+    background-color: #2e7d32;
+    color: #ffffff;
+    border: none;
+    border-radius: 7px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.2s;
+}
+.apply-btn:hover {
+    background-color: #388e3c;
+}
+.apply-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+.reserve-feedback {
+    font-size: 11px;
+    margin-top: 6px;
+}
+.reserve-feedback.ok {
+    color: #4caf50;
+}
+.reserve-feedback.err {
+    color: #ef5350;
+}
+/* Сітка фаз */
+.phases-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-top: 8px;
+}
+.phase-box {
+    background-color: #252525;
+    border-radius: 10px;
+    padding: 10px 8px;
+    text-align: center;
+}
+.phase-name {
+    font-size: 11px;
+    color: #9e9e9e;
+    margin-bottom: 4px;
+    font-weight: 600;
+}
+.phase-val {
+    font-size: 19px;
+    font-weight: 700;
+    color: #ffffff;
+}
+.phase-amp {
+    font-size: 13px;
+    font-weight: 600;
+    color: #64b5f6;
+    margin-top: 4px;
+}
+.phase-pwr {
+    font-size: 13px;
+    font-weight: 600;
+    color: #ffb74d;
+    margin-top: 3px;
+    padding-top: 4px;
+    border-top: 1px solid #333;
+}
+/* Сітка 5 лічильників споживання */
+.energy-top-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 8px;
+    margin-bottom: 8px;
+}
+.energy-bottom-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+}
+.energy-box {
+    background-color: #252525;
+    border-radius: 10px;
+    padding: 9px 8px;
+    text-align: center;
+}
+.energy-box.highlight {
+    border: 1px solid #2e7d32;
+    background-color: #1f2b21;
+}
+.energy-title {
+    font-size: 11px;
+    color: #9e9e9e;
+    font-weight: 600;
+    margin-bottom: 2px;
+}
+.energy-sub {
+    font-size: 10px;
+    color: #757575;
+    margin-bottom: 4px;
+}
+.energy-val {
+    font-size: 16px;
+    font-weight: 700;
+    color: #ffffff;
+}
+.energy-unit {
+    font-size: 11px;
+    font-weight: 500;
+    color: #b0b0b0;
+}
+.label {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    color: #9e9e9e;
+    margin-bottom: 6px;
+}
+.value {
+    font-size: 28px;
+    font-weight: 700;
+    color: #ffffff;
+}
+.sub-status {
+    font-size: 13px;
+    margin-top: 4px;
+    color: #b0b0b0;
+}
+.status-green { color: #4caf50; }
+.status-orange { color: #ff9800; }
+.status-blue { color: #42a5f5; }
+.status-red { color: #ef5350; }
+.progress-bar {
+    width: 100%;
+    height: 10px;
+    background-color: #333;
+    border-radius: 5px;
+    margin-top: 10px;
+    overflow: hidden;
+}
+.progress-fill {
+    height: 100%;
+    background-color: #4caf50;
+    transition: width 0.5s ease;
+}
+.progress-fill.deye-fill {
+    background-color: #42a5f5;
+}
+.range-switcher {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 14px;
+    background-color: #1e1e1e;
+    padding: 6px;
+    border-radius: 12px;
+}
+.range-btn {
+    flex: 1;
+    padding: 8px 0;
+    background: transparent;
+    border: none;
+    color: #9e9e9e;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+.range-btn:hover {
+    color: #ffffff;
+    background-color: #2a2a2a;
+}
+.range-btn.active {
+    background-color: #2e7d32;
+    color: #ffffff;
+}
+.chart-container-soc {
+    position: relative;
+    height: 205px;
+    width: 100%;
+    margin-top: 6px;
+}
+.chart-container-power {
+    position: relative;
+    flex: 1;
+    min-height: 245px;
+    width: 100%;
+    margin-top: 6px;
+}
+.chart-container-voltage {
+    position: relative;
+    height: 205px;
+    width: 100%;
+    margin-top: 6px;
+}
+.error {
+    background-color: #3b1818;
+    border: 1px solid #d32f2f;
+    color: #ffcdd2;
+    padding: 16px;
+    border-radius: 12px;
+    font-size: 14px;
+    line-height: 1.5;
+    margin-bottom: 16px;
+}
+.hidden {
+    display: none;
+}
+.footer {
+    text-align: center;
+    font-size: 12px;
+    color: #666;
+    margin-top: 16px;
+}
+.live-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    background-color: #4caf50;
+    border-radius: 50%;
+    margin-right: 6px;
+    vertical-align: middle;
+}
+.live-dot.offline {
+    background-color: #d32f2f;
+}
