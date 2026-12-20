@@ -526,20 +526,20 @@ HTML_TEMPLATE = """
         }
         .dashboard {
             width: 100%;
-            max-width: 1200px;
+            max-width: 1260px;
         }
         h1 {
             font-size: 22px;
             font-weight: 600;
             margin-top: 0;
-            margin-bottom: 20px;
+            margin-bottom: 18px;
             text-align: center;
             color: #e0e0e0;
         }
         .layout-columns {
             display: grid;
-            grid-template-columns: minmax(340px, 460px) 1fr;
-            gap: 20px;
+            grid-template-columns: minmax(340px, 450px) 1fr;
+            gap: 18px;
             align-items: stretch;
         }
         .col-left, .col-right {
@@ -547,7 +547,7 @@ HTML_TEMPLATE = """
             display: flex;
             flex-direction: column;
         }
-        @media (max-width: 860px) {
+        @media (max-width: 900px) {
             .layout-columns {
                 grid-template-columns: 1fr;
             }
@@ -558,7 +558,7 @@ HTML_TEMPLATE = """
         .card {
             background-color: #1e1e1e;
             border-radius: 14px;
-            padding: 18px 20px;
+            padding: 16px 18px;
             margin-bottom: 14px;
             box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
         }
@@ -579,14 +579,14 @@ HTML_TEMPLATE = """
         }
         .grid .card {
             margin-bottom: 0;
-            padding: 15px 16px;
+            padding: 14px 16px;
         }
         /* Картка інвертора Deye */
         .deye-header {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 10px;
+            margin-bottom: 8px;
         }
         .deye-header .label {
             margin-bottom: 0;
@@ -639,6 +639,7 @@ HTML_TEMPLATE = """
             color: #b0b0b0;
             margin-top: 2px;
         }
+        /* Сітка фаз */
         .phases-grid {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
@@ -788,24 +789,25 @@ HTML_TEMPLATE = """
             background-color: #2e7d32;
             color: #ffffff;
         }
+        /* Збалансована висота графіків під висоту лівої колонки */
         .chart-container-soc {
             position: relative;
-            height: 250px;
+            height: 145px;
             width: 100%;
-            margin-top: 8px;
+            margin-top: 6px;
         }
         .chart-container-power {
             position: relative;
             flex: 1;
-            min-height: 360px;
+            min-height: 175px;
             width: 100%;
-            margin-top: 8px;
+            margin-top: 6px;
         }
-        .chart-container-small {
+        .chart-container-voltage {
             position: relative;
-            height: 175px;
+            height: 145px;
             width: 100%;
-            margin-top: 8px;
+            margin-top: 6px;
         }
         .error {
             background-color: #3b1818;
@@ -824,7 +826,7 @@ HTML_TEMPLATE = """
             text-align: center;
             font-size: 12px;
             color: #666;
-            margin-top: 18px;
+            margin-top: 16px;
         }
         .live-dot {
             display: inline-block;
@@ -850,7 +852,7 @@ HTML_TEMPLATE = """
         </div>
 
         <div id="mainContent" class="layout-columns {{ 'hidden' if error else '' }}">
-            <!-- ЛІВА КОЛОНКА -->
+            <!-- ЛІВА КОЛОНКА: Powerwall, Deye та лічильники споживання -->
             <div class="col-left">
                 <div class="card">
                     <div class="label">Рівень заряду Powerwall</div>
@@ -922,33 +924,8 @@ HTML_TEMPLATE = """
                     </div>
                 </div>
 
-                <!-- Напруга, струм та потужність по трьох фазах шлюзу -->
-                <div class="card">
-                    <div class="label">Мережа по фазах (напруга / струм / потужність)</div>
-                    <div class="phases-grid">
-                        <div class="phase-box">
-                            <div class="phase-name">ФАЗА L1</div>
-                            <div class="phase-val {{ data.v_l1_class }}" id="vL1Val">{{ data.v_l1 }} В</div>
-                            <div class="phase-amp" id="iL1Val">{{ data.i_l1 }} А</div>
-                            <div class="phase-pwr" id="pL1Val">{{ data.p_l1 }} кВт</div>
-                        </div>
-                        <div class="phase-box">
-                            <div class="phase-name">ФАЗА L2</div>
-                            <div class="phase-val {{ data.v_l2_class }}" id="vL2Val">{{ data.v_l2 }} В</div>
-                            <div class="phase-amp" id="iL2Val">{{ data.i_l2 }} А</div>
-                            <div class="phase-pwr" id="pL2Val">{{ data.p_l2 }} кВт</div>
-                        </div>
-                        <div class="phase-box">
-                            <div class="phase-name">ФАЗА L3</div>
-                            <div class="phase-val {{ data.v_l3_class }}" id="vL3Val">{{ data.v_l3 }} В</div>
-                            <div class="phase-amp" id="iL3Val">{{ data.i_l3 }} А</div>
-                            <div class="phase-pwr" id="pL3Val">{{ data.p_l3 }} кВт</div>
-                        </div>
-                    </div>
-                </div>
-
                 <!-- 5 лічильників спожитої електроенергії (кВт·год) -->
-                <div class="card">
+                <div class="card card-grow">
                     <div class="label">Спожито електроенергії будинком (кВт·год)</div>
                     <div class="energy-top-grid">
                         <div class="energy-box">
@@ -980,23 +957,40 @@ HTML_TEMPLATE = """
                         </div>
                     </div>
                 </div>
-
-                <!-- Графік напруги по фазах у лівому нижньому куті -->
-                <div class="card">
-                    <div class="label">Напруга по фазах (В)</div>
-                    <div class="chart-container-small">
-                        <canvas id="voltageChart"></canvas>
-                    </div>
-                </div>
             </div>
 
-            <!-- ПРАВА КОЛОНКА -->
+            <!-- ПРАВА КОЛОНКА: Фази та всі графіки -->
             <div class="col-right">
                 <div class="range-switcher">
                     <button type="button" class="range-btn" data-range="30m" onclick="setRange('30m')">30 хв</button>
                     <button type="button" class="range-btn active" data-range="2h" onclick="setRange('2h')">2 год</button>
                     <button type="button" class="range-btn" data-range="8h" onclick="setRange('8h')">8 год</button>
                     <button type="button" class="range-btn" data-range="24h" onclick="setRange('24h')">24 год</button>
+                </div>
+
+                <!-- Напруга, струм та потужність по трьох фазах шлюзу -->
+                <div class="card">
+                    <div class="label">Мережа по фазах (напруга / струм / потужність)</div>
+                    <div class="phases-grid">
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L1</div>
+                            <div class="phase-val {{ data.v_l1_class }}" id="vL1Val">{{ data.v_l1 }} В</div>
+                            <div class="phase-amp" id="iL1Val">{{ data.i_l1 }} А</div>
+                            <div class="phase-pwr" id="pL1Val">{{ data.p_l1 }} кВт</div>
+                        </div>
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L2</div>
+                            <div class="phase-val {{ data.v_l2_class }}" id="vL2Val">{{ data.v_l2 }} В</div>
+                            <div class="phase-amp" id="iL2Val">{{ data.i_l2 }} А</div>
+                            <div class="phase-pwr" id="pL2Val">{{ data.p_l2 }} кВт</div>
+                        </div>
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L3</div>
+                            <div class="phase-val {{ data.v_l3_class }}" id="vL3Val">{{ data.v_l3 }} В</div>
+                            <div class="phase-amp" id="iL3Val">{{ data.i_l3 }} А</div>
+                            <div class="phase-pwr" id="pL3Val">{{ data.p_l3 }} кВт</div>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="card">
@@ -1010,6 +1004,13 @@ HTML_TEMPLATE = """
                     <div class="label">Потужність (кВт)</div>
                     <div class="chart-container-power">
                         <canvas id="powerChart"></canvas>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="label">Напруга по фазах (В)</div>
+                    <div class="chart-container-voltage">
+                        <canvas id="voltageChart"></canvas>
                     </div>
                 </div>
             </div>
@@ -1151,10 +1152,7 @@ HTML_TEMPLATE = """
             options: {
                 ...commonOptions,
                 scales: {
-                    x: {
-                        ticks: { color: '#888', maxTicksLimit: 6, font: { size: 10 } },
-                        grid: { color: '#2a2a2a' }
-                    },
+                    ...commonOptions.scales,
                     y: {
                         suggestedMin: 180,
                         suggestedMax: 250,
