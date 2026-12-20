@@ -4,3 +4,4 @@ history.json
 energy_stats.json
 history.json.tmp
 .env
+voltage_settings.json

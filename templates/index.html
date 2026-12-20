@@ -236,6 +236,46 @@
                     </div>
                     <div id="reserveFeedback" class="reserve-feedback hidden"></div>
                 </div>
+
+                <div class="label voltage-section-label">Пороги напруги автоматизації (В)</div>
+                <form class="voltage-control" onsubmit="saveVoltageSettings(event)">
+                    <div class="voltage-field-row">
+                        <label for="chargeStopVInput">Напруга відключення заряду батареї</label>
+                        <div class="voltage-input-wrap">
+                            <input type="number" id="chargeStopVInput" step="0.5" min="100" max="270" value="{{ data.voltage_settings.charge_stop_v }}" required>
+                            <span>В</span>
+                        </div>
+                    </div>
+
+                    <div class="voltage-field-row">
+                        <label for="chargeStartVInput">Напруга включення заряду батареї</label>
+                        <div class="voltage-input-wrap">
+                            <input type="number" id="chargeStartVInput" step="0.5" min="100" max="270" value="{{ data.voltage_settings.charge_start_v }}" required>
+                            <span>В</span>
+                        </div>
+                    </div>
+
+                    <div class="voltage-field-row">
+                        <label for="offgridEnterVInput">Напруга переходу на автономний режим від батареї</label>
+                        <div class="voltage-input-wrap">
+                            <input type="number" id="offgridEnterVInput" step="0.5" min="100" max="270" value="{{ data.voltage_settings.offgrid_enter_v }}" required>
+                            <span>В</span>
+                        </div>
+                    </div>
+
+                    <div class="voltage-field-row">
+                        <label for="offgridExitVInput">Напруга відключення автономного режиму</label>
+                        <div class="voltage-input-wrap">
+                            <input type="number" id="offgridExitVInput" step="0.5" min="100" max="270" value="{{ data.voltage_settings.offgrid_exit_v }}" required>
+                            <span>В</span>
+                        </div>
+                    </div>
+
+                    <div class="voltage-actions-row">
+                        <button type="submit" id="saveVoltageBtn" class="apply-btn">Зберегти параметри</button>
+                    </div>
+                    <div id="voltageFeedback" class="reserve-feedback hidden"></div>
+                </form>
             </div>
         </div>
     </div>

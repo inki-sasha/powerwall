@@ -1,6 +1,7 @@
 const initialHistory = window.INITIAL_HISTORY || [];
 let currentRange = '2h';
 let sliderTouched = false;
+let voltageInputsTouched = false;
 let verifiedSettingsPassword = '';
 
 const commonOptions = {
@@ -170,15 +171,44 @@ const reserveSlider = document.getElementById('reserveSlider');
 const reserveSliderLabel = document.getElementById('reserveSliderLabel');
 const reserveFeedback = document.getElementById('reserveFeedback');
 
+const chargeStopVInput = document.getElementById('chargeStopVInput');
+const chargeStartVInput = document.getElementById('chargeStartVInput');
+const offgridEnterVInput = document.getElementById('offgridEnterVInput');
+const offgridExitVInput = document.getElementById('offgridExitVInput');
+const voltageFeedback = document.getElementById('voltageFeedback');
+
+[chargeStopVInput, chargeStartVInput, offgridEnterVInput, offgridExitVInput].forEach((el) => {
+    if (el) {
+        el.addEventListener('input', () => {
+            voltageInputsTouched = true;
+        });
+    }
+});
+
+function populateVoltageInputs(vs) {
+    if (!vs) return;
+    if (chargeStopVInput && vs.charge_stop_v !== undefined) chargeStopVInput.value = vs.charge_stop_v;
+    if (chargeStartVInput && vs.charge_start_v !== undefined) chargeStartVInput.value = vs.charge_start_v;
+    if (offgridEnterVInput && vs.offgrid_enter_v !== undefined) offgridEnterVInput.value = vs.offgrid_enter_v;
+    if (offgridExitVInput && vs.offgrid_exit_v !== undefined) offgridExitVInput.value = vs.offgrid_exit_v;
+}
+
+function lockSettingsModal() {
+    verifiedSettingsPassword = '';
+    if (settingsControlsSection) settingsControlsSection.classList.add('hidden');
+    if (settingsAuthSection) settingsAuthSection.classList.remove('hidden');
+}
+
 function openSettingsModal() {
     if (!settingsModal) return;
     sliderTouched = false;
+    voltageInputsTouched = false;
     verifiedSettingsPassword = '';
     if (settingsPasswordInput) settingsPasswordInput.value = '';
     if (authFeedback) authFeedback.classList.add('hidden');
     if (reserveFeedback) reserveFeedback.classList.add('hidden');
-    if (settingsAuthSection) settingsAuthSection.classList.remove('hidden');
-    if (settingsControlsSection) settingsControlsSection.classList.add('hidden');
+    if (voltageFeedback) voltageFeedback.classList.add('hidden');
+    lockSettingsModal();
 
     settingsModal.classList.remove('hidden');
     if (settingsPasswordInput) {
@@ -189,6 +219,7 @@ function openSettingsModal() {
 function closeSettingsModal() {
     if (!settingsModal) return;
     sliderTouched = false;
+    voltageInputsTouched = false;
     verifiedSettingsPassword = '';
     if (settingsPasswordInput) settingsPasswordInput.value = '';
     settingsModal.classList.add('hidden');
@@ -255,12 +286,12 @@ function setReservePreset(val) {
     reserveSliderLabel.textContent = val + '%';
 }
 
-function showReserveFeedback(text, isOk) {
-    if (!reserveFeedback) return;
-    reserveFeedback.textContent = text;
-    reserveFeedback.className = 'reserve-feedback ' + (isOk ? 'ok' : 'err');
+function showFeedback(el, text, isOk) {
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'reserve-feedback ' + (isOk ? 'ok' : 'err');
     setTimeout(() => {
-        reserveFeedback.classList.add('hidden');
+        el.classList.add('hidden');
     }, 5000);
 }
 
@@ -283,25 +314,68 @@ async function applyReserve() {
         });
         const data = await res.json();
         if (res.status === 401) {
-            verifiedSettingsPassword = '';
-            settingsControlsSection.classList.add('hidden');
-            settingsAuthSection.classList.remove('hidden');
+            lockSettingsModal();
             authFeedback.textContent = data.message || 'Потрібно повторно ввести пароль';
             authFeedback.className = 'reserve-feedback err';
             return;
         }
         if (res.ok && data.ok) {
             sliderTouched = false;
-            showReserveFeedback(data.message || 'Резерв оновлено', true);
+            showFeedback(reserveFeedback, data.message || 'Резерв оновлено', true);
             fetchDashboardData();
         } else {
-            showReserveFeedback(data.message || 'Помилка зміни резерву', false);
+            showFeedback(reserveFeedback, data.message || 'Помилка зміни резерву', false);
         }
     } catch (err) {
-        showReserveFeedback('Помилка мережі: ' + err.message, false);
+        showFeedback(reserveFeedback, 'Помилка мережі: ' + err.message, false);
     } finally {
         btn.disabled = false;
         btn.textContent = 'Задати';
+    }
+}
+
+async function saveVoltageSettings(event) {
+    event.preventDefault();
+    const btn = document.getElementById('saveVoltageBtn');
+
+    const settingsPayload = {
+        charge_stop_v: Number(chargeStopVInput.value),
+        charge_start_v: Number(chargeStartVInput.value),
+        offgrid_enter_v: Number(offgridEnterVInput.value),
+        offgrid_exit_v: Number(offgridExitVInput.value)
+    };
+
+    btn.disabled = true;
+    btn.textContent = '...';
+
+    try {
+        const res = await fetch('/api/voltage-settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                password: verifiedSettingsPassword,
+                settings: settingsPayload
+            })
+        });
+        const data = await res.json();
+        if (res.status === 401) {
+            lockSettingsModal();
+            authFeedback.textContent = data.message || 'Потрібно повторно ввести пароль';
+            authFeedback.className = 'reserve-feedback err';
+            return;
+        }
+        if (res.ok && data.ok) {
+            voltageInputsTouched = false;
+            if (data.settings) populateVoltageInputs(data.settings);
+            showFeedback(voltageFeedback, data.message || 'Параметри збережено', true);
+        } else {
+            showFeedback(voltageFeedback, data.message || 'Помилка збереження', false);
+        }
+    } catch (err) {
+        showFeedback(voltageFeedback, 'Помилка мережі: ' + err.message, false);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Зберегти параметри';
     }
 }
 
@@ -344,6 +418,10 @@ async function fetchDashboardData() {
         if (!sliderTouched && reserveSlider && payload.reserve !== '—') {
             reserveSlider.value = payload.reserve_num;
             reserveSliderLabel.textContent = payload.reserve + '%';
+        }
+
+        if (!voltageInputsTouched && payload.voltage_settings) {
+            populateVoltageInputs(payload.voltage_settings);
         }
 
         document.getElementById('batVal').textContent = payload.bat_kw + ' кВт';

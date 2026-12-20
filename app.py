@@ -41,6 +41,7 @@ from powerwall_service import (
     set_powerwall_reserve,
     start_powerwall_worker
 )
+from voltage_settings import load_voltage_settings, save_voltage_settings
 
 app = Flask(__name__)
 
@@ -60,8 +61,10 @@ def check_settings_password(candidate):
 
 @app.route("/")
 def index():
+    v_settings = load_voltage_settings()
     try:
         snapshot = get_current_snapshot("2h")
+        snapshot["voltage_settings"] = v_settings
         return render_template(
             "index.html",
             data=snapshot,
@@ -96,6 +99,7 @@ def index():
             "p_l2": "—",
             "p_l3": "—",
             "deye": get_deye_snapshot(),
+            "voltage_settings": v_settings,
             "energy": {
                 "prev_month_label": "—",
                 "prev_month_kwh": "0.00",
@@ -124,7 +128,9 @@ def api_data():
     if range_key not in RANGES_SECONDS:
         range_key = "2h"
     try:
-        return jsonify(get_current_snapshot(range_key))
+        snapshot = get_current_snapshot(range_key)
+        snapshot["voltage_settings"] = load_voltage_settings()
+        return jsonify(snapshot)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -149,6 +155,20 @@ def api_reserve():
     ok, msg = set_powerwall_reserve(body["reserve"])
     status_code = 200 if ok else 400
     return jsonify({"ok": ok, "message": msg}), status_code
+
+
+@app.route("/api/voltage-settings", methods=["GET", "POST"])
+def api_voltage_settings():
+    if request.method == "GET":
+        return jsonify({"ok": True, "settings": load_voltage_settings()})
+
+    body = request.get_json(silent=True) or {}
+    auth_ok, auth_msg = check_settings_password(body.get("password", ""))
+    if not auth_ok:
+        return jsonify({"ok": False, "message": auth_msg}), 401
+
+    ok, msg, settings = save_voltage_settings(body.get("settings"))
+    return jsonify({"ok": ok, "message": msg, "settings": settings}), (200 if ok else 400)
 
 
 if __name__ == "__main__":
