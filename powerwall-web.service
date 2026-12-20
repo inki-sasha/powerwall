@@ -1,5 +1,5 @@
 [Unit]
-Description=Tesla Powerwall Web Monitor
+Description=Tesla Powerwall & Deye Web Monitor
 After=network-online.target
 Wants=network-online.target
 
@@ -8,8 +8,8 @@ Type=simple
 User=sasha
 Group=sasha
 WorkingDirectory=/home/sasha/powerwall
-#ExecStart=/home/sasha/powerwall/.venv/bin/python /home/sasha/powerwall/app-powerwall.py
-ExecStart=/home/sasha/powerwall/.venv/bin/gunicorn -w 2 -b 0.0.0.0:5000 app:app
+EnvironmentFile=/home/sasha/powerwall/.env
+ExecStart=/home/sasha/powerwall/.venv/bin/gunicorn -w 1 --threads 4 --timeout 30 -b 0.0.0.0:5000 app:app
 Restart=always
 RestartSec=10
 

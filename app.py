@@ -81,13 +81,15 @@ deye_state = {
     "online": False,
     "soc": "—",
     "soc_num": 0,
+    "soc_raw": None,
     "bat_v": "—",
     "bat_w": "—",
     "bat_status": "Очікування даних...",
     "bat_class": "",
     "grid_v": "—",
     "grid_w": "—",
-    "load_w": "—"
+    "load_w": "—",
+    "load_w_raw": None
 }
 
 # Доступні періоди відображення у секундах
@@ -134,22 +136,28 @@ def poll_deye():
             bat_status = "Очікування"
             bat_class = ""
 
+        soc_clamped = max(0, min(100, int(bat_soc)))
+
         with deye_lock:
             deye_state.update({
                 "online": True,
                 "soc": f"{bat_soc}",
-                "soc_num": max(0, min(100, int(bat_soc))),
+                "soc_num": soc_clamped,
+                "soc_raw": soc_clamped,
                 "bat_v": f"{bat_v:.2f}",
                 "bat_w": f"{abs(bat_w)}",
                 "bat_status": bat_status,
                 "bat_class": bat_class,
                 "grid_v": f"{grid_v:.1f}",
                 "grid_w": f"{grid_w}",
-                "load_w": f"{load_w}"
+                "load_w": f"{load_w}",
+                "load_w_raw": int(load_w)
             })
     except Exception:
         with deye_lock:
             deye_state["online"] = False
+            deye_state["soc_raw"] = None
+            deye_state["load_w_raw"] = None
             deye_state["bat_status"] = "Немає зв'язку з логером"
             deye_state["bat_class"] = "status-red"
     finally:
@@ -364,6 +372,7 @@ def powerwall_worker():
             power_data = pw.power() or {}
             grid_status = pw.grid_status()
             v1, v2, v3, _, _, _, _, _, _ = get_phase_metrics()
+            deye_snap = get_deye_snapshot()
 
             now_float = time.time()
             dt_sec = max(0.0, min(now_float - last_sample_ts, 30.0))
@@ -373,6 +382,11 @@ def powerwall_worker():
                 site_w = power_data.get("site", 0) or 0
                 load_w = power_data.get("load", 0) or 0
                 bat_w = power_data.get("battery", 0) or 0
+
+                # Показники Deye для збереження в історію графіків
+                deye_soc = deye_snap.get("soc_raw") if deye_snap.get("online") else None
+                deye_load_w = deye_snap.get("load_w_raw") if deye_snap.get("online") else None
+                deye_load_kw = round(abs(deye_load_w) / 1000, 2) if deye_load_w is not None else None
 
                 # Інтегрування спожитої будинком електроенергії (Вт * сек -> кВт·год)
                 load_kwh_delta = (abs(load_w) * dt_sec) / 3600000.0
@@ -399,7 +413,9 @@ def powerwall_worker():
                     "ts": now_ts,
                     "time": now_dt.strftime("%H:%M:%S"),
                     "level": round(level, 1),
+                    "deye_soc": deye_soc,
                     "load": round(abs(load_w) / 1000, 2),
+                    "deye_load": deye_load_kw,
                     "site": round(site_w / 1000, 2),     # + імпорт, - експорт
                     "battery": round(bat_w / 1000, 2),   # + розряд, - заряд
                     "v1": v1,
@@ -1042,7 +1058,7 @@ HTML_TEMPLATE = """
                 </div>
 
                 <div class="card">
-                    <div class="label">Історія заряду батареї (%)</div>
+                    <div class="label">Історія заряду батарей (%)</div>
                     <div class="chart-container-soc">
                         <canvas id="socChart"></canvas>
                     </div>
@@ -1094,20 +1110,31 @@ HTML_TEMPLATE = """
             type: 'line',
             data: {
                 labels: initialHistory.map(i => i.time),
-                datasets: [{
-                    label: 'Заряд (%)',
-                    data: initialHistory.map(i => i.level),
-                    borderColor: '#4caf50',
-                    backgroundColor: 'rgba(76, 175, 80, 0.15)',
-                    borderWidth: 2,
-                    fill: true,
-                    pointRadius: 0,
-                    tension: 0.2
-                }]
+                datasets: [
+                    {
+                        label: 'Powerwall (%)',
+                        data: initialHistory.map(i => i.level),
+                        borderColor: '#4caf50',
+                        backgroundColor: 'rgba(76, 175, 80, 0.15)',
+                        borderWidth: 2,
+                        fill: true,
+                        pointRadius: 0,
+                        tension: 0.2
+                    },
+                    {
+                        label: 'Deye (%)',
+                        data: initialHistory.map(i => i.deye_soc !== undefined ? i.deye_soc : null),
+                        borderColor: '#42a5f5',
+                        borderWidth: 2,
+                        fill: false,
+                        pointRadius: 0,
+                        tension: 0.2,
+                        spanGaps: true
+                    }
+                ]
             },
             options: {
                 ...commonOptions,
-                plugins: { legend: { display: false } },
                 scales: {
                     ...commonOptions.scales,
                     y: {
@@ -1134,6 +1161,15 @@ HTML_TEMPLATE = """
                         tension: 0.2
                     },
                     {
+                        label: 'Deye навант.',
+                        data: initialHistory.map(i => i.deye_load !== undefined ? i.deye_load : null),
+                        borderColor: '#ab47bc',
+                        borderWidth: 1.5,
+                        pointRadius: 0,
+                        tension: 0.2,
+                        spanGaps: true
+                    },
+                    {
                         label: 'Мережа',
                         data: initialHistory.map(i => i.site),
                         borderColor: '#ff9800',
@@ -1142,7 +1178,7 @@ HTML_TEMPLATE = """
                         tension: 0.2
                     },
                     {
-                        label: 'Батарея',
+                        label: 'Батарея PW',
                         data: initialHistory.map(i => i.battery),
                         borderColor: '#42a5f5',
                         borderWidth: 1.5,
@@ -1321,12 +1357,14 @@ HTML_TEMPLATE = """
 
                 socChart.data.labels = labels;
                 socChart.data.datasets[0].data = hist.map(i => i.level);
+                socChart.data.datasets[1].data = hist.map(i => i.deye_soc !== undefined ? i.deye_soc : null);
                 socChart.update('none');
 
                 powerChart.data.labels = labels;
                 powerChart.data.datasets[0].data = hist.map(i => i.load);
-                powerChart.data.datasets[1].data = hist.map(i => i.site);
-                powerChart.data.datasets[2].data = hist.map(i => i.battery);
+                powerChart.data.datasets[1].data = hist.map(i => i.deye_load !== undefined ? i.deye_load : null);
+                powerChart.data.datasets[2].data = hist.map(i => i.site);
+                powerChart.data.datasets[3].data = hist.map(i => i.battery);
                 powerChart.update('none');
 
                 voltageChart.data.labels = labels;
