@@ -1,13 +1,10 @@
 from datetime import datetime, timedelta
-import json
 import os
 import sqlite3
 import threading
 import time
 
 HISTORY_DB_FILE = os.getenv("HISTORY_DB_FILE", "/home/sasha/powerwall/history.db")
-LEGACY_HISTORY_JSON = os.getenv("HISTORY_FILE", "/home/sasha/powerwall/history.json")
-LEGACY_ENERGY_JSON = os.getenv("ENERGY_FILE", "/home/sasha/powerwall/energy_stats.json")
 HISTORY_RETENTION_DAYS = int(os.getenv("HISTORY_RETENTION_DAYS", "30"))
 
 RANGES_SECONDS = {
@@ -73,68 +70,6 @@ def init_history_db():
                 """
             )
             conn.commit()
-
-            row = conn.execute("SELECT COUNT(*) AS cnt FROM telemetry_history").fetchone()
-            if row and row["cnt"] == 0 and os.path.exists(LEGACY_HISTORY_JSON):
-                try:
-                    with open(LEGACY_HISTORY_JSON, "r", encoding="utf-8") as f:
-                        legacy_items = json.load(f)
-                    if isinstance(legacy_items, list) and legacy_items:
-                        rows_to_insert = []
-                        for item in legacy_items:
-                            if not isinstance(item, dict) or "ts" not in item:
-                                continue
-                            rows_to_insert.append((
-                                int(item.get("ts", 0)),
-                                str(item.get("time", "")),
-                                item.get("level"),
-                                item.get("load"),
-                                item.get("site"),
-                                item.get("battery"),
-                                item.get("v1"),
-                                item.get("v2"),
-                                item.get("v3"),
-                                item.get("deye_soc"),
-                                item.get("deye_load")
-                            ))
-                        if rows_to_insert:
-                            conn.executemany(
-                                """
-                                INSERT INTO telemetry_history
-                                (ts, time_str, level, load, site, battery, v1, v2, v3, deye_soc, deye_load)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                                """,
-                                rows_to_insert
-                            )
-                            conn.commit()
-                    os.replace(LEGACY_HISTORY_JSON, LEGACY_HISTORY_JSON + ".migrated")
-                except Exception:
-                    pass
-
-            d_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM energy_daily").fetchone()["cnt"]
-            m_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM energy_monthly").fetchone()["cnt"]
-            if d_cnt == 0 and m_cnt == 0 and os.path.exists(LEGACY_ENERGY_JSON):
-                try:
-                    with open(LEGACY_ENERGY_JSON, "r", encoding="utf-8") as f:
-                        legacy_energy = json.load(f)
-                    if isinstance(legacy_energy, dict):
-                        daily_map = legacy_energy.get("daily", {})
-                        monthly_map = legacy_energy.get("monthly", {})
-
-                        if isinstance(daily_map, dict) and daily_map:
-                            conn.executemany(
-                                "INSERT OR REPLACE INTO energy_daily (day_key, kwh) VALUES (?, ?)",
-                                [(str(k), round(float(v), 6)) for k, v in daily_map.items()]
-                            )
-                        if isinstance(monthly_map, dict) and monthly_map:
-                            conn.executemany(
-                                "INSERT OR REPLACE INTO energy_monthly (month_key, kwh) VALUES (?, ?)",
-                                [(str(k), round(float(v), 6)) for k, v in monthly_map.items()]
-                            )
-                        conn.commit()
-                    os.replace(LEGACY_ENERGY_JSON, LEGACY_ENERGY_JSON + ".migrated")
-                except Exception:
-                    pass
         finally:
             conn.close()
 
