@@ -399,6 +399,47 @@ async function saveVoltageSettings(event) {
     }
 }
 
+async function sendTestAlert(target) {
+    const btnId = target === 'powerwall' ? 'testPwAlertBtn' : 'testDeyeAlertBtn';
+    const origText = target === 'powerwall' ? 'Тест АКБ Powerwall' : 'Тест АКБ Deye';
+    const btn = document.getElementById(btnId);
+
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = '...';
+    }
+
+    try {
+        const res = await fetch('/api/test-alert', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                password: verifiedSettingsPassword,
+                target: target
+            })
+        });
+        const data = await res.json();
+        if (res.status === 401) {
+            lockSettingsModal();
+            authFeedback.textContent = data.message || 'Потрібно повторно ввести пароль';
+            authFeedback.className = 'reserve-feedback err';
+            return;
+        }
+        if (res.ok && data.ok) {
+            showFeedback(voltageFeedback, data.message || 'Тестове сповіщення надіслано', true);
+        } else {
+            showFeedback(voltageFeedback, data.message || 'Помилка відправки', false);
+        }
+    } catch (err) {
+        showFeedback(voltageFeedback, 'Помилка мережі: ' + err.message, false);
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = origText;
+        }
+    }
+}
+
 function setRange(rangeKey) {
     currentRange = rangeKey;
     document.querySelectorAll('.range-btn').forEach(btn => {

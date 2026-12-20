@@ -313,7 +313,11 @@
                         </div>
                     </div>
 
-                    <div class="voltage-actions-row">
+                    <div class="voltage-actions-row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <button type="button" id="testPwAlertBtn" class="preset-btn" style="padding: 8px 12px; font-size: 12px;" onclick="sendTestAlert('powerwall')">Тест АКБ Powerwall</button>
+                            <button type="button" id="testDeyeAlertBtn" class="preset-btn" style="padding: 8px 12px; font-size: 12px;" onclick="sendTestAlert('deye')">Тест АКБ Deye</button>
+                        </div>
                         <button type="submit" id="saveVoltageBtn" class="apply-btn">Зберегти параметри</button>
                     </div>
                     <div id="voltageFeedback" class="reserve-feedback hidden"></div>

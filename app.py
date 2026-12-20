@@ -1,30 +1,33 @@
 import hmac
 import json
 import os
-from datetime import datetime
 from flask import Flask, jsonify, render_template, request
+from deye_service import get_deye_snapshot, start_deye_worker
+from powerwall_service import (
+    get_current_snapshot,
+    send_telegram,
+    set_powerwall_reserve,
+    start_powerwall_worker
+)
+from voltage_settings import load_voltage_settings, save_voltage_settings
 
 
-def load_env_file(filepath=None):
-    """Завантажує змінні з .env файлу в os.environ без зовнішніх залежностей."""
-    if filepath is None:
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        filepath = os.path.join(base_dir, ".env")
-    if not os.path.exists(filepath):
+def load_env_file(path="/home/sasha/powerwall/.env"):
+    if not os.path.exists(path):
         return
     try:
-        with open(filepath, "r", encoding="utf-8") as f:
-            for raw_line in f:
-                line = raw_line.strip()
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, val = line.split("=", 1)
                 key = key.strip()
                 val = val.strip()
-                if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
-                    val = val[1:-1]
-                elif "#" in val:
+                if val and val[0] not in ('"', "'") and "#" in val:
                     val = val.split("#", 1)[0].strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                    val = val[1:-1]
                 os.environ.setdefault(key, val)
     except Exception:
         pass
@@ -32,39 +35,28 @@ def load_env_file(filepath=None):
 
 load_env_file()
 
-SETTINGS_PASSWORD = os.getenv("SETTINGS_PASSWORD", "")
-
-from deye_service import get_deye_snapshot, start_deye_worker
-from powerwall_service import (
-    RANGES_SECONDS,
-    get_current_snapshot,
-    set_powerwall_reserve,
-    start_powerwall_worker
-)
-from voltage_settings import load_voltage_settings, save_voltage_settings
-
 app = Flask(__name__)
+
+SETTINGS_PASSWORD = os.getenv("SETTINGS_PASSWORD", "")
 
 start_deye_worker()
 start_powerwall_worker()
 
 
-def check_settings_password(candidate):
+def check_settings_password(provided):
     if not SETTINGS_PASSWORD:
-        return False, "У файлі .env не задано SETTINGS_PASSWORD"
-    if not isinstance(candidate, str) or not candidate:
-        return False, "Введіть пароль налаштувань"
-    if hmac.compare_digest(candidate, SETTINGS_PASSWORD):
+        return False, "Пароль не налаштовано у файлі .env (SETTINGS_PASSWORD)"
+    if not provided or not isinstance(provided, str):
+        return False, "Введіть пароль"
+    if hmac.compare_digest(provided, SETTINGS_PASSWORD):
         return True, "Доступ дозволено"
     return False, "Невірний пароль"
 
 
 @app.route("/")
 def index():
-    v_settings = load_voltage_settings()
     try:
         snapshot = get_current_snapshot("2h")
-        snapshot["voltage_settings"] = v_settings
         return render_template(
             "index.html",
             data=snapshot,
@@ -74,7 +66,6 @@ def index():
     except Exception as e:
         empty_data = {
             "pw_online": False,
-            "grid_online": False,
             "level": "—",
             "level_num": 0,
             "reserve": "—",
@@ -99,7 +90,8 @@ def index():
             "p_l2": "—",
             "p_l3": "—",
             "deye": get_deye_snapshot(),
-            "voltage_settings": v_settings,
+            "voltage_settings": load_voltage_settings(),
+            "automation": {"charge_paused": False, "forced_offgrid": False},
             "energy": {
                 "prev_month_label": "—",
                 "prev_month_kwh": "0.00",
@@ -112,7 +104,7 @@ def index():
                 "today_label": "—",
                 "today_kwh": "0.00"
             },
-            "updated_at": datetime.now().strftime("%H:%M:%S")
+            "updated_at": "--:--:--"
         }
         return render_template(
             "index.html",
@@ -125,12 +117,10 @@ def index():
 @app.route("/api/data")
 def api_data():
     range_key = request.args.get("range", "2h")
-    if range_key not in RANGES_SECONDS:
+    if range_key not in ("30m", "2h", "8h", "24h"):
         range_key = "2h"
     try:
-        snapshot = get_current_snapshot(range_key)
-        snapshot["voltage_settings"] = load_voltage_settings()
-        return jsonify(snapshot)
+        return jsonify(get_current_snapshot(range_key))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -139,7 +129,8 @@ def api_data():
 def api_auth_settings():
     body = request.get_json(silent=True) or {}
     ok, msg = check_settings_password(body.get("password", ""))
-    return jsonify({"ok": ok, "message": msg}), (200 if ok else 401)
+    status_code = 200 if ok else 401
+    return jsonify({"ok": ok, "message": msg}), status_code
 
 
 @app.route("/api/reserve", methods=["POST"])
@@ -151,24 +142,66 @@ def api_reserve():
 
     if "reserve" not in body:
         return jsonify({"ok": False, "message": "Не передано значення reserve"}), 400
-
     ok, msg = set_powerwall_reserve(body["reserve"])
-    status_code = 200 if ok else 400
+    status_code = 200 if ok else 500
     return jsonify({"ok": ok, "message": msg}), status_code
 
 
-@app.route("/api/voltage-settings", methods=["GET", "POST"])
+@app.route("/api/voltage-settings", methods=["POST"])
 def api_voltage_settings():
-    if request.method == "GET":
-        return jsonify({"ok": True, "settings": load_voltage_settings()})
-
     body = request.get_json(silent=True) or {}
     auth_ok, auth_msg = check_settings_password(body.get("password", ""))
     if not auth_ok:
         return jsonify({"ok": False, "message": auth_msg}), 401
 
-    ok, msg, settings = save_voltage_settings(body.get("settings"))
-    return jsonify({"ok": ok, "message": msg, "settings": settings}), (200 if ok else 400)
+    ok, msg, saved = save_voltage_settings(body.get("settings", {}))
+    status_code = 200 if ok else 400
+    return jsonify({"ok": ok, "message": msg, "settings": saved}), status_code
+
+
+@app.route("/api/test-alert", methods=["POST"])
+def api_test_alert():
+    body = request.get_json(silent=True) or {}
+    auth_ok, auth_msg = check_settings_password(body.get("password", ""))
+    if not auth_ok:
+        return jsonify({"ok": False, "message": auth_msg}), 401
+
+    target = body.get("target", "")
+    v_settings = load_voltage_settings()
+
+    if target == "powerwall":
+        thresh = v_settings.get("pw_low_bat_pct", 20)
+        try:
+            snap = get_current_snapshot("30m")
+            lvl = snap.get("level", "—")
+            load_kw = snap.get("load_kw", "—")
+        except Exception:
+            lvl = "—"
+            load_kw = "—"
+        msg_text = (
+            f"🧪 <b>ТЕСТ: Низький заряд Powerwall</b>\n"
+            f"🔋 Поточний заряд: <b>{lvl}%</b> (заданий поріг: <b>{thresh}%</b>)\n"
+            f"🏠 Споживання будинку: <b>{load_kw} кВт</b>"
+        )
+    elif target == "deye":
+        thresh = v_settings.get("deye_low_bat_pct", 20)
+        deye = get_deye_snapshot()
+        soc = deye.get("soc", "—")
+        bat_v = deye.get("bat_v", "—")
+        load_w = deye.get("load_w", "—")
+        msg_text = (
+            f"🧪 <b>ТЕСТ: Низький заряд Deye</b>\n"
+            f"🔋 Поточний заряд: <b>{soc}%</b> (заданий поріг: <b>{thresh}%</b>)\n"
+            f"⚡ Напруга АКБ Deye: <b>{bat_v} В</b>\n"
+            f"🔌 Навантаження Deye: <b>{load_w} Вт</b>"
+        )
+    else:
+        return jsonify({"ok": False, "message": "Невідомий тип сповіщення"}), 400
+
+    ok, tg_msg = send_telegram(msg_text)
+    if ok:
+        return jsonify({"ok": True, "message": "Тестове сповіщення надіслано в Telegram"})
+    return jsonify({"ok": False, "message": f"Помилка Telegram: {tg_msg}"}), 500
 
 
 if __name__ == "__main__":
