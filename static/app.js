@@ -399,10 +399,16 @@ async function saveVoltageSettings(event) {
     }
 }
 
+const TEST_ALERT_BUTTONS = {
+    powerwall: { id: 'testPwAlertBtn', label: 'Тест АКБ PW' },
+    deye: { id: 'testDeyeAlertBtn', label: 'Тест АКБ Deye' },
+    pw_comm: { id: 'testPwCommBtn', label: "Тест зв'язку PW" },
+    deye_comm: { id: 'testDeyeCommBtn', label: "Тест зв'язку Deye" }
+};
+
 async function sendTestAlert(target) {
-    const btnId = target === 'powerwall' ? 'testPwAlertBtn' : 'testDeyeAlertBtn';
-    const origText = target === 'powerwall' ? 'Тест АКБ Powerwall' : 'Тест АКБ Deye';
-    const btn = document.getElementById(btnId);
+    const meta = TEST_ALERT_BUTTONS[target];
+    const btn = meta ? document.getElementById(meta.id) : null;
 
     if (btn) {
         btn.disabled = true;
@@ -433,9 +439,9 @@ async function sendTestAlert(target) {
     } catch (err) {
         showFeedback(voltageFeedback, 'Помилка мережі: ' + err.message, false);
     } finally {
-        if (btn) {
+        if (btn && meta) {
             btn.disabled = false;
-            btn.textContent = origText;
+            btn.textContent = meta.label;
         }
     }
 }

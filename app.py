@@ -4,6 +4,7 @@ import os
 from flask import Flask, jsonify, render_template, request
 from deye_service import get_deye_snapshot, start_deye_worker
 from powerwall_service import (
+    PW_HOST,
     get_current_snapshot,
     send_telegram,
     set_powerwall_reserve,
@@ -194,6 +195,17 @@ def api_test_alert():
             f"🔋 Поточний заряд: <b>{soc}%</b> (заданий поріг: <b>{thresh}%</b>)\n"
             f"⚡ Напруга АКБ Deye: <b>{bat_v} В</b>\n"
             f"🔌 Навантаження Deye: <b>{load_w} Вт</b>"
+        )
+    elif target == "pw_comm":
+        msg_text = (
+            f"🧪 <b>ТЕСТ: Втрата зв'язку з Tesla Powerwall</b>\n"
+            f"⚠️ Шлюз <code>{PW_HOST}</code> не відповідає на запити."
+        )
+    elif target == "deye_comm":
+        deye_ip = os.getenv("DEYE_IP", "192.168.21.11")
+        msg_text = (
+            f"🧪 <b>ТЕСТ: Втрата зв'язку з інвертором Deye</b>\n"
+            f"📡 Логер Solarman (<code>{deye_ip}</code>) не відповідає на запити."
         )
     else:
         return jsonify({"ok": False, "message": "Невідомий тип сповіщення"}), 400
