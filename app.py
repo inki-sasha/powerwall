@@ -809,20 +809,20 @@ HTML_TEMPLATE = """
         }
         .chart-container-soc {
             position: relative;
-            height: 145px;
+            height: 185px;
             width: 100%;
             margin-top: 6px;
         }
         .chart-container-power {
             position: relative;
             flex: 1;
-            min-height: 175px;
+            min-height: 220px;
             width: 100%;
             margin-top: 6px;
         }
         .chart-container-voltage {
             position: relative;
-            height: 145px;
+            height: 185px;
             width: 100%;
             margin-top: 6px;
         }
@@ -869,9 +869,34 @@ HTML_TEMPLATE = """
         </div>
 
         <div id="mainContent" class="layout-columns {{ 'hidden' if error else '' }}">
-            <!-- ЛІВА КОЛОНКА: Powerwall, Deye та лічильники споживання -->
+            <!-- ЛІВА КОЛОНКА: Фази, Powerwall, Deye та лічильники споживання -->
             <div class="col-left">
-                <!-- Картка Tesla Powerwall (у єдиному стилі з Deye) -->
+                <!-- Напруга, струм та потужність по трьох фазах шлюзу -->
+                <div class="card">
+                    <div class="label">Мережа по фазах (напруга / струм / потужність)</div>
+                    <div class="phases-grid">
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L1</div>
+                            <div class="phase-val {{ data.v_l1_class }}" id="vL1Val">{{ data.v_l1 }} В</div>
+                            <div class="phase-amp" id="iL1Val">{{ data.i_l1 }} А</div>
+                            <div class="phase-pwr" id="pL1Val">{{ data.p_l1 }} кВт</div>
+                        </div>
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L2</div>
+                            <div class="phase-val {{ data.v_l2_class }}" id="vL2Val">{{ data.v_l2 }} В</div>
+                            <div class="phase-amp" id="iL2Val">{{ data.i_l2 }} А</div>
+                            <div class="phase-pwr" id="pL2Val">{{ data.p_l2 }} кВт</div>
+                        </div>
+                        <div class="phase-box">
+                            <div class="phase-name">ФАЗА L3</div>
+                            <div class="phase-val {{ data.v_l3_class }}" id="vL3Val">{{ data.v_l3 }} В</div>
+                            <div class="phase-amp" id="iL3Val">{{ data.i_l3 }} А</div>
+                            <div class="phase-pwr" id="pL3Val">{{ data.p_l3 }} кВт</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Картка Tesla Powerwall -->
                 <div class="card">
                     <div class="sys-header">
                         <div class="label">Tesla Powerwall</div>
@@ -974,38 +999,13 @@ HTML_TEMPLATE = """
                 </div>
             </div>
 
-            <!-- ПРАВА КОЛОНКА: Фази та всі графіки -->
+            <!-- ПРАВА КОЛОНКА: Перемикач діапазону та всі графіки -->
             <div class="col-right">
                 <div class="range-switcher">
                     <button type="button" class="range-btn" data-range="30m" onclick="setRange('30m')">30 хв</button>
                     <button type="button" class="range-btn active" data-range="2h" onclick="setRange('2h')">2 год</button>
                     <button type="button" class="range-btn" data-range="8h" onclick="setRange('8h')">8 год</button>
                     <button type="button" class="range-btn" data-range="24h" onclick="setRange('24h')">24 год</button>
-                </div>
-
-                <!-- Напруга, струм та потужність по трьох фазах шлюзу -->
-                <div class="card">
-                    <div class="label">Мережа по фазах (напруга / струм / потужність)</div>
-                    <div class="phases-grid">
-                        <div class="phase-box">
-                            <div class="phase-name">ФАЗА L1</div>
-                            <div class="phase-val {{ data.v_l1_class }}" id="vL1Val">{{ data.v_l1 }} В</div>
-                            <div class="phase-amp" id="iL1Val">{{ data.i_l1 }} А</div>
-                            <div class="phase-pwr" id="pL1Val">{{ data.p_l1 }} кВт</div>
-                        </div>
-                        <div class="phase-box">
-                            <div class="phase-name">ФАЗА L2</div>
-                            <div class="phase-val {{ data.v_l2_class }}" id="vL2Val">{{ data.v_l2 }} В</div>
-                            <div class="phase-amp" id="iL2Val">{{ data.i_l2 }} А</div>
-                            <div class="phase-pwr" id="pL2Val">{{ data.p_l2 }} кВт</div>
-                        </div>
-                        <div class="phase-box">
-                            <div class="phase-name">ФАЗА L3</div>
-                            <div class="phase-val {{ data.v_l3_class }}" id="vL3Val">{{ data.v_l3 }} В</div>
-                            <div class="phase-amp" id="iL3Val">{{ data.i_l3 }} А</div>
-                            <div class="phase-pwr" id="pL3Val">{{ data.p_l3 }} кВт</div>
-                        </div>
-                    </div>
                 </div>
 
                 <div class="card">
