@@ -56,7 +56,6 @@
                         <div class="label">Tesla Powerwall</div>
                         <div class="sys-badges">
                             {% set auto_state = data.automation if data.automation is defined else {} %}
-                            {% set auto_active = auto_state.get('forced_offgrid') or auto_state.get('charge_paused') %}
                             <span class="auto-badge {{ 'offgrid' if auto_state.get('forced_offgrid') else ('paused' if auto_state.get('charge_paused') else 'hidden') }}" id="pwAutoBadge">
                                 {% if auto_state.get('forced_offgrid') %}
                                     Автоматика: Off-Grid
@@ -230,7 +229,7 @@
 
             <!-- Секція налаштувань (відкривається після введення пароля) -->
             <div id="settingsControlsSection" class="modal-section hidden">
-                <div class="label">Tesla Powerwall — Ліміт резерву</div>
+                <div class="label">Tesla Powerwall — Ручний ліміт резерву</div>
                 <div class="reserve-control">
                     <div class="reserve-control-top">
                         <span>Мінімальний запас: <strong id="reserveSliderLabel">{{ data.reserve }}%</strong></span>
@@ -248,8 +247,24 @@
                     <div id="reserveFeedback" class="reserve-feedback hidden"></div>
                 </div>
 
-                <div class="label voltage-section-label">Пороги напруги автоматизації (В)</div>
+                <div class="label voltage-section-label">Параметри автоматизації за напругою L1</div>
                 <form class="voltage-control" onsubmit="saveVoltageSettings(event)">
+                    <div class="voltage-field-row">
+                        <label for="minReservePctInput">Мінімальний рівень заряду (резерв для Off-Grid)</label>
+                        <div class="voltage-input-wrap">
+                            <input type="number" id="minReservePctInput" step="1" min="0" max="99" value="{{ data.voltage_settings.min_reserve_pct }}" required>
+                            <span>%</span>
+                        </div>
+                    </div>
+
+                    <div class="voltage-field-row">
+                        <label for="maxReservePctInput">Максимальний рівень заряду (цільовий резерв)</label>
+                        <div class="voltage-input-wrap">
+                            <input type="number" id="maxReservePctInput" step="1" min="1" max="100" value="{{ data.voltage_settings.max_reserve_pct }}" required>
+                            <span>%</span>
+                        </div>
+                    </div>
+
                     <div class="voltage-field-row">
                         <label for="chargeStopVInput">Напруга відключення заряду батареї</label>
                         <div class="voltage-input-wrap">

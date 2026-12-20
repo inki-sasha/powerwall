@@ -29,9 +29,8 @@ const socChart = new Chart(document.getElementById('socChart'), {
                 label: 'Powerwall (%)',
                 data: initialHistory.map(i => i.level),
                 borderColor: '#4caf50',
-                backgroundColor: 'rgba(76, 175, 80, 0.15)',
-                borderWidth: 2,
-                fill: true,
+                borderWidth: 1.5,
+                fill: false,
                 pointRadius: 0,
                 tension: 0.2
             },
@@ -39,7 +38,7 @@ const socChart = new Chart(document.getElementById('socChart'), {
                 label: 'Deye (%)',
                 data: initialHistory.map(i => i.deye_soc !== undefined ? i.deye_soc : null),
                 borderColor: '#42a5f5',
-                borderWidth: 2,
+                borderWidth: 1.5,
                 fill: false,
                 pointRadius: 0,
                 tension: 0.2,
@@ -171,13 +170,22 @@ const reserveSlider = document.getElementById('reserveSlider');
 const reserveSliderLabel = document.getElementById('reserveSliderLabel');
 const reserveFeedback = document.getElementById('reserveFeedback');
 
+const minReservePctInput = document.getElementById('minReservePctInput');
+const maxReservePctInput = document.getElementById('maxReservePctInput');
 const chargeStopVInput = document.getElementById('chargeStopVInput');
 const chargeStartVInput = document.getElementById('chargeStartVInput');
 const offgridEnterVInput = document.getElementById('offgridEnterVInput');
 const offgridExitVInput = document.getElementById('offgridExitVInput');
 const voltageFeedback = document.getElementById('voltageFeedback');
 
-[chargeStopVInput, chargeStartVInput, offgridEnterVInput, offgridExitVInput].forEach((el) => {
+[
+    minReservePctInput,
+    maxReservePctInput,
+    chargeStopVInput,
+    chargeStartVInput,
+    offgridEnterVInput,
+    offgridExitVInput
+].forEach((el) => {
     if (el) {
         el.addEventListener('input', () => {
             voltageInputsTouched = true;
@@ -187,6 +195,8 @@ const voltageFeedback = document.getElementById('voltageFeedback');
 
 function populateVoltageInputs(vs) {
     if (!vs) return;
+    if (minReservePctInput && vs.min_reserve_pct !== undefined) minReservePctInput.value = vs.min_reserve_pct;
+    if (maxReservePctInput && vs.max_reserve_pct !== undefined) maxReservePctInput.value = vs.max_reserve_pct;
     if (chargeStopVInput && vs.charge_stop_v !== undefined) chargeStopVInput.value = vs.charge_stop_v;
     if (chargeStartVInput && vs.charge_start_v !== undefined) chargeStartVInput.value = vs.charge_start_v;
     if (offgridEnterVInput && vs.offgrid_enter_v !== undefined) offgridEnterVInput.value = vs.offgrid_enter_v;
@@ -339,6 +349,8 @@ async function saveVoltageSettings(event) {
     const btn = document.getElementById('saveVoltageBtn');
 
     const settingsPayload = {
+        min_reserve_pct: Number(minReservePctInput.value),
+        max_reserve_pct: Number(maxReservePctInput.value),
         charge_stop_v: Number(chargeStopVInput.value),
         charge_start_v: Number(chargeStartVInput.value),
         offgrid_enter_v: Number(offgridEnterVInput.value),
@@ -393,14 +405,11 @@ function updateAutomationBadge(autoState) {
 
     if (autoState && autoState.forced_offgrid) {
         autoBadge.textContent = 'Автоматика: Off-Grid';
-        autoBadge.title = 'Шлюз примусово переведено в автономний режим через низьку напругу L1';
+        autoBadge.title = 'Резерв знижено до мінімуму через низьку напругу L1 (робота від батареї)';
         autoBadge.className = 'auto-badge offgrid';
     } else if (autoState && autoState.charge_paused) {
-        const saved = autoState.saved_reserve !== null && autoState.saved_reserve !== undefined
-            ? ` (було ${autoState.saved_reserve}%)`
-            : '';
         autoBadge.textContent = 'Автоматика: заряд стоп';
-        autoBadge.title = `Заряд призупинено через просідання напруги L1${saved}`;
+        autoBadge.title = 'Заряд призупинено (резерв = заряд - 1%) через просідання напруги L1';
         autoBadge.className = 'auto-badge paused';
     } else {
         autoBadge.className = 'auto-badge hidden';
