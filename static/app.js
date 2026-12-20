@@ -159,9 +159,34 @@ const voltageChart = new Chart(document.getElementById('voltageChart'), {
     }
 });
 
+const settingsModal = document.getElementById('settingsModal');
 const reserveSlider = document.getElementById('reserveSlider');
 const reserveSliderLabel = document.getElementById('reserveSliderLabel');
 const reserveFeedback = document.getElementById('reserveFeedback');
+
+function openSettingsModal() {
+    if (!settingsModal) return;
+    sliderTouched = false;
+    settingsModal.classList.remove('hidden');
+}
+
+function closeSettingsModal() {
+    if (!settingsModal) return;
+    sliderTouched = false;
+    settingsModal.classList.add('hidden');
+}
+
+function handleBackdropClick(event) {
+    if (event.target === settingsModal) {
+        closeSettingsModal();
+    }
+}
+
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && settingsModal && !settingsModal.classList.contains('hidden')) {
+        closeSettingsModal();
+    }
+});
 
 if (reserveSlider) {
     reserveSlider.addEventListener('input', () => {

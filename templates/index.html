@@ -9,7 +9,13 @@
 </head>
 <body>
     <div class="dashboard">
-        <h1>Tesla Powerwall & Deye</h1>
+        <div class="top-bar">
+            <div class="top-bar-spacer"></div>
+            <h1>Tesla Powerwall & Deye</h1>
+            <div class="top-bar-actions">
+                <button type="button" class="settings-btn" onclick="openSettingsModal()">⚙ Налаштування</button>
+            </div>
+        </div>
 
         <div id="errorBox" class="error {{ '' if error else 'hidden' }}">
             <strong>Помилка отримання даних:</strong><br>
@@ -58,24 +64,6 @@
                     </div>
                     <div class="progress-bar">
                         <div class="progress-fill" id="levelBar" style="width: {{ data.level_num }}%;"></div>
-                    </div>
-
-                    <!-- Керування лімітом резерву -->
-                    <div class="reserve-control">
-                        <div class="reserve-control-top">
-                            <span>Ліміт резерву: <strong id="reserveSliderLabel">{{ data.reserve }}%</strong></span>
-                            <div class="reserve-presets">
-                                <button type="button" class="preset-btn" onclick="setReservePreset(20)">20%</button>
-                                <button type="button" class="preset-btn" onclick="setReservePreset(50)">50%</button>
-                                <button type="button" class="preset-btn" onclick="setReservePreset(80)">80%</button>
-                                <button type="button" class="preset-btn" onclick="setReservePreset(100)">100%</button>
-                            </div>
-                        </div>
-                        <div class="reserve-slider-row">
-                            <input type="range" id="reserveSlider" min="0" max="100" step="5" value="{{ data.reserve_num }}">
-                            <button type="button" id="applyReserveBtn" class="apply-btn" onclick="applyReserve()">Задати</button>
-                        </div>
-                        <div id="reserveFeedback" class="reserve-feedback hidden"></div>
                     </div>
 
                     <div class="sys-metrics-grid">
@@ -201,6 +189,36 @@
         <div class="footer">
             <span id="liveDot" class="live-dot"></span>
             <span id="syncStatus">Живе оновлення кожні 5 сек. • Оновлено о {{ data.updated_at }}</span>
+        </div>
+    </div>
+
+    <!-- Модальне вікно налаштувань -->
+    <div id="settingsModal" class="modal-backdrop hidden" onclick="handleBackdropClick(event)">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2>Налаштування системи</h2>
+                <button type="button" class="modal-close-btn" onclick="closeSettingsModal()">✕</button>
+            </div>
+
+            <div class="modal-section">
+                <div class="label">Tesla Powerwall — Ліміт резерву</div>
+                <div class="reserve-control">
+                    <div class="reserve-control-top">
+                        <span>Мінімальний запас: <strong id="reserveSliderLabel">{{ data.reserve }}%</strong></span>
+                        <div class="reserve-presets">
+                            <button type="button" class="preset-btn" onclick="setReservePreset(20)">20%</button>
+                            <button type="button" class="preset-btn" onclick="setReservePreset(50)">50%</button>
+                            <button type="button" class="preset-btn" onclick="setReservePreset(80)">80%</button>
+                            <button type="button" class="preset-btn" onclick="setReservePreset(100)">100%</button>
+                        </div>
+                    </div>
+                    <div class="reserve-slider-row">
+                        <input type="range" id="reserveSlider" min="0" max="100" step="5" value="{{ data.reserve_num }}">
+                        <button type="button" id="applyReserveBtn" class="apply-btn" onclick="applyReserve()">Задати</button>
+                    </div>
+                    <div id="reserveFeedback" class="reserve-feedback hidden"></div>
+                </div>
+            </div>
         </div>
     </div>
 
