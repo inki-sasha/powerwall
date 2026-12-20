@@ -34,7 +34,6 @@ def init_history_db():
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
 
-            # 1. Таблиця телеметрії для графіків
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS telemetry_history (
@@ -57,7 +56,6 @@ def init_history_db():
                 "CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry_history(ts);"
             )
 
-            # 2. Таблиці лічильників спожитої електроенергії (добові та місячні)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS energy_daily (
@@ -76,7 +74,6 @@ def init_history_db():
             )
             conn.commit()
 
-            # Міграція history.json -> telemetry_history (якщо таблиця порожня)
             row = conn.execute("SELECT COUNT(*) AS cnt FROM telemetry_history").fetchone()
             if row and row["cnt"] == 0 and os.path.exists(LEGACY_HISTORY_JSON):
                 try:
@@ -114,7 +111,6 @@ def init_history_db():
                 except Exception:
                     pass
 
-            # Міграція energy_stats.json -> energy_daily + energy_monthly (якщо таблиці порожні)
             d_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM energy_daily").fetchone()["cnt"]
             m_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM energy_monthly").fetchone()["cnt"]
             if d_cnt == 0 and m_cnt == 0 and os.path.exists(LEGACY_ENERGY_JSON):
@@ -327,5 +323,57 @@ def get_filtered_history(range_key="2h"):
                 }
                 for r in rows
             ]
+        finally:
+            conn.close()
+
+
+def get_all_energy_rows():
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            daily = conn.execute(
+                "SELECT day_key, kwh FROM energy_daily ORDER BY day_key DESC"
+            ).fetchall()
+            monthly = conn.execute(
+                "SELECT month_key, kwh FROM energy_monthly ORDER BY month_key DESC"
+            ).fetchall()
+            return (
+                [(r["day_key"], round(float(r["kwh"]), 3)) for r in daily],
+                [(r["month_key"], round(float(r["kwh"]), 3)) for r in monthly]
+            )
+        finally:
+            conn.close()
+
+
+def get_telemetry_export_rows(hours=24):
+    cutoff_ts = int(time.time() - max(1, int(hours)) * 3600)
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            rows = conn.execute(
+                """
+                SELECT ts, level, load, site, battery, v1, v2, v3, deye_soc, deye_load
+                FROM telemetry_history
+                WHERE ts >= ?
+                ORDER BY ts ASC
+                """,
+                (cutoff_ts,)
+            ).fetchall()
+            result = []
+            for r in rows:
+                dt_str = datetime.fromtimestamp(r["ts"]).strftime("%Y-%m-%d %H:%M:%S")
+                result.append((
+                    dt_str,
+                    r["level"],
+                    r["load"],
+                    r["site"],
+                    r["battery"],
+                    r["v1"],
+                    r["v2"],
+                    r["v3"],
+                    r["deye_soc"],
+                    r["deye_load"]
+                ))
+            return result
         finally:
             conn.close()

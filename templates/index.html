@@ -129,9 +129,16 @@
                     </div>
                 </div>
 
-                <!-- 5 лічильників спожитої електроенергії (кВт·год) -->
+                <!-- 5 лічильників спожитої електроенергії (кВт·год) + експорт -->
                 <div class="card card-grow">
-                    <div class="label">Спожито електроенергії будинком (кВт·год)</div>
+                    <div class="sys-header" style="margin-bottom: 8px;">
+                        <div class="label" style="margin-bottom: 0;">Спожито електроенергії (кВт·год)</div>
+                        <div style="display: flex; gap: 5px; flex-wrap: wrap;">
+                            <a href="/api/export?dataset=energy&format=csv" class="preset-btn" style="text-decoration: none; padding: 3px 7px; font-size: 11px;" title="Завантажити лічильники споживання у CSV">CSV</a>
+                            <a href="/api/export?dataset=energy&format=xlsx" class="preset-btn" style="text-decoration: none; padding: 3px 7px; font-size: 11px;" title="Завантажити лічильники споживання в Excel">Excel</a>
+                            <a href="/api/export?dataset=telemetry&format=csv&hours=24" class="preset-btn" style="text-decoration: none; padding: 3px 7px; font-size: 11px;" title="Завантажити погодинний/5-сек лог графіків за 24 год у CSV">Лог 24г</a>
+                        </div>
+                    </div>
                     <div class="energy-top-grid">
                         <div class="energy-box">
                             <div class="energy-title">Попередній місяць</div>

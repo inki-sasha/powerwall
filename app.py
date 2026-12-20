@@ -1,8 +1,12 @@
+import csv
+from datetime import datetime
 import hmac
+import io
 import json
 import os
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
 from deye_service import get_deye_snapshot, start_deye_worker
+from history_db import get_all_energy_rows, get_telemetry_export_rows
 from powerwall_service import (
     PW_HOST,
     get_current_snapshot,
@@ -214,6 +218,114 @@ def api_test_alert():
     if ok:
         return jsonify({"ok": True, "message": "Тестове сповіщення надіслано в Telegram"})
     return jsonify({"ok": False, "message": f"Помилка Telegram: {tg_msg}"}), 500
+
+
+@app.route("/api/export")
+def api_export():
+    dataset = request.args.get("dataset", "energy")
+    fmt = request.args.get("format", "csv")
+    hours = request.args.get("hours", "24")
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M")
+
+    if dataset == "telemetry":
+        try:
+            h_int = max(1, min(720, int(hours)))
+        except ValueError:
+            h_int = 24
+        rows = get_telemetry_export_rows(h_int)
+        headers = [
+            "Дата і час",
+            "Powerwall (%)",
+            "Будинок (кВт)",
+            "Мережа (кВт)",
+            "АКБ PW (кВт)",
+            "Фаза L1 (В)",
+            "Фаза L2 (В)",
+            "Фаза L3 (В)",
+            "Deye (%)",
+            "Deye навантаження (кВт)"
+        ]
+        base_name = f"telemetry_{h_int}h_{stamp}"
+    else:
+        daily_rows, monthly_rows = get_all_energy_rows()
+        base_name = f"energy_stats_{stamp}"
+
+    if fmt == "xlsx":
+        try:
+            import openpyxl
+            wb = openpyxl.Workbook()
+            if dataset == "telemetry":
+                ws = wb.active
+                ws.title = "Телеметрія"
+                ws.append(headers)
+                for r in rows:
+                    ws.append(list(r))
+            else:
+                ws_d = wb.active
+                ws_d.title = "Подобово"
+                ws_d.append(["Дата", "Споживання (кВт·год)"])
+                for d_k, kwh in daily_rows:
+                    ws_d.append([d_k, kwh])
+
+                ws_m = wb.create_sheet(title="Помісячно")
+                ws_m.append(["Місяць", "Споживання (кВт·год)"])
+                for m_k, kwh in monthly_rows:
+                    ws_m.append([m_k, kwh])
+
+            buf = io.BytesIO()
+            wb.save(buf)
+            buf.seek(0)
+            return Response(
+                buf.getvalue(),
+                mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": f"attachment; filename={base_name}.xlsx"}
+            )
+        except ImportError:
+            # Якщо openpyxl не встановлено — формуємо Excel-сумісний HTML (.xls) без зовнішніх пакетів
+            html_parts = [
+                '<html><head><meta charset="utf-8"></head><body>'
+            ]
+            if dataset == "telemetry":
+                html_parts.append("<table border='1'><tr>" + "".join(f"<th>{h}</th>" for h in headers) + "</tr>")
+                for r in rows:
+                    cells = "".join(f"<td>{'' if v is None else str(v).replace('.', ',')}</td>" for v in r)
+                    html_parts.append(f"<tr>{cells}</tr>")
+                html_parts.append("</table>")
+            else:
+                html_parts.append("<h3>Помісячне споживання</h3><table border='1'><tr><th>Місяць</th><th>Споживання (кВт·год)</th></tr>")
+                for m_k, kwh in monthly_rows:
+                    html_parts.append(f"<tr><td>{m_k}</td><td>{str(kwh).replace('.', ',')}</td></tr>")
+                html_parts.append("</table><br><h3>Подобове споживання</h3><table border='1'><tr><th>Дата</th><th>Споживання (кВт·год)</th></tr>")
+                for d_k, kwh in daily_rows:
+                    html_parts.append(f"<tr><td>{d_k}</td><td>{str(kwh).replace('.', ',')}</td></tr>")
+                html_parts.append("</table>")
+            html_parts.append("</body></html>")
+            return Response(
+                "\ufeff" + "".join(html_parts),
+                mimetype="application/vnd.ms-excel; charset=utf-8",
+                headers={"Content-Disposition": f"attachment; filename={base_name}.xls"}
+            )
+
+    # CSV (UTF-8 з BOM і роздільником ';' — відкривається в Excel одним кліком із правильними колонками)
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=";")
+    if dataset == "telemetry":
+        writer.writerow(headers)
+        for r in rows:
+            writer.writerow(["" if v is None else str(v).replace(".", ",") for v in r])
+    else:
+        writer.writerow(["Тип періоду", "Період", "Споживання (кВт·год)"])
+        for m_k, kwh in monthly_rows:
+            writer.writerow(["Місяць", m_k, str(kwh).replace(".", ",")])
+        for d_k, kwh in daily_rows:
+            writer.writerow(["Доба", d_k, str(kwh).replace(".", ",")])
+
+    csv_bytes = ("\ufeff" + out.getvalue()).encode("utf-8")
+    return Response(
+        csv_bytes,
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename={base_name}.csv"}
+    )
 
 
 if __name__ == "__main__":
