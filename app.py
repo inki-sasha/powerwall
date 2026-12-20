@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 from datetime import datetime
@@ -31,6 +32,8 @@ def load_env_file(filepath=None):
 
 load_env_file()
 
+SETTINGS_PASSWORD = os.getenv("SETTINGS_PASSWORD", "")
+
 from deye_service import get_deye_snapshot, start_deye_worker
 from powerwall_service import (
     RANGES_SECONDS,
@@ -43,6 +46,16 @@ app = Flask(__name__)
 
 start_deye_worker()
 start_powerwall_worker()
+
+
+def check_settings_password(candidate):
+    if not SETTINGS_PASSWORD:
+        return False, "У файлі .env не задано SETTINGS_PASSWORD"
+    if not isinstance(candidate, str) or not candidate:
+        return False, "Введіть пароль налаштувань"
+    if hmac.compare_digest(candidate, SETTINGS_PASSWORD):
+        return True, "Доступ дозволено"
+    return False, "Невірний пароль"
 
 
 @app.route("/")
@@ -116,9 +129,20 @@ def api_data():
         return jsonify({"error": str(e)}), 500
 
 
+@app.route("/api/auth-settings", methods=["POST"])
+def api_auth_settings():
+    body = request.get_json(silent=True) or {}
+    ok, msg = check_settings_password(body.get("password", ""))
+    return jsonify({"ok": ok, "message": msg}), (200 if ok else 401)
+
+
 @app.route("/api/reserve", methods=["POST"])
 def api_reserve():
     body = request.get_json(silent=True) or {}
+    auth_ok, auth_msg = check_settings_password(body.get("password", ""))
+    if not auth_ok:
+        return jsonify({"ok": False, "message": auth_msg}), 401
+
     if "reserve" not in body:
         return jsonify({"ok": False, "message": "Не передано значення reserve"}), 400
 

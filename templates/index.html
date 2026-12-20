@@ -200,7 +200,25 @@
                 <button type="button" class="modal-close-btn" onclick="closeSettingsModal()">✕</button>
             </div>
 
-            <div class="modal-section">
+            <!-- Екран введення пароля -->
+            <div id="settingsAuthSection" class="modal-section">
+                <div class="label">Доступ захищено паролем</div>
+                <form class="auth-form" onsubmit="submitSettingsAuth(event)">
+                    <input
+                        type="password"
+                        id="settingsPasswordInput"
+                        class="password-input"
+                        placeholder="Введіть пароль налаштувань"
+                        autocomplete="current-password"
+                        required
+                    >
+                    <button type="submit" id="unlockSettingsBtn" class="apply-btn">Увійти</button>
+                </form>
+                <div id="authFeedback" class="reserve-feedback hidden"></div>
+            </div>
+
+            <!-- Секція налаштувань (відкривається після введення пароля) -->
+            <div id="settingsControlsSection" class="modal-section hidden">
                 <div class="label">Tesla Powerwall — Ліміт резерву</div>
                 <div class="reserve-control">
                     <div class="reserve-control-top">

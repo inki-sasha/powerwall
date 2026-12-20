@@ -1,6 +1,7 @@
 const initialHistory = window.INITIAL_HISTORY || [];
 let currentRange = '2h';
 let sliderTouched = false;
+let verifiedSettingsPassword = '';
 
 const commonOptions = {
     responsive: true,
@@ -160,6 +161,11 @@ const voltageChart = new Chart(document.getElementById('voltageChart'), {
 });
 
 const settingsModal = document.getElementById('settingsModal');
+const settingsAuthSection = document.getElementById('settingsAuthSection');
+const settingsControlsSection = document.getElementById('settingsControlsSection');
+const settingsPasswordInput = document.getElementById('settingsPasswordInput');
+const authFeedback = document.getElementById('authFeedback');
+
 const reserveSlider = document.getElementById('reserveSlider');
 const reserveSliderLabel = document.getElementById('reserveSliderLabel');
 const reserveFeedback = document.getElementById('reserveFeedback');
@@ -167,12 +173,24 @@ const reserveFeedback = document.getElementById('reserveFeedback');
 function openSettingsModal() {
     if (!settingsModal) return;
     sliderTouched = false;
+    verifiedSettingsPassword = '';
+    if (settingsPasswordInput) settingsPasswordInput.value = '';
+    if (authFeedback) authFeedback.classList.add('hidden');
+    if (reserveFeedback) reserveFeedback.classList.add('hidden');
+    if (settingsAuthSection) settingsAuthSection.classList.remove('hidden');
+    if (settingsControlsSection) settingsControlsSection.classList.add('hidden');
+
     settingsModal.classList.remove('hidden');
+    if (settingsPasswordInput) {
+        setTimeout(() => settingsPasswordInput.focus(), 50);
+    }
 }
 
 function closeSettingsModal() {
     if (!settingsModal) return;
     sliderTouched = false;
+    verifiedSettingsPassword = '';
+    if (settingsPasswordInput) settingsPasswordInput.value = '';
     settingsModal.classList.add('hidden');
 }
 
@@ -187,6 +205,41 @@ document.addEventListener('keydown', (event) => {
         closeSettingsModal();
     }
 });
+
+async function submitSettingsAuth(event) {
+    event.preventDefault();
+    const pwd = settingsPasswordInput ? settingsPasswordInput.value : '';
+    const btn = document.getElementById('unlockSettingsBtn');
+    if (!pwd) return;
+
+    btn.disabled = true;
+    btn.textContent = '...';
+
+    try {
+        const res = await fetch('/api/auth-settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: pwd })
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+            verifiedSettingsPassword = pwd;
+            authFeedback.classList.add('hidden');
+            settingsAuthSection.classList.add('hidden');
+            settingsControlsSection.classList.remove('hidden');
+        } else {
+            authFeedback.textContent = data.message || 'Невірний пароль';
+            authFeedback.className = 'reserve-feedback err';
+            settingsPasswordInput.select();
+        }
+    } catch (err) {
+        authFeedback.textContent = 'Помилка мережі: ' + err.message;
+        authFeedback.className = 'reserve-feedback err';
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Увійти';
+    }
+}
 
 if (reserveSlider) {
     reserveSlider.addEventListener('input', () => {
@@ -223,9 +276,20 @@ async function applyReserve() {
         const res = await fetch('/api/reserve', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ reserve: targetVal })
+            body: JSON.stringify({
+                reserve: targetVal,
+                password: verifiedSettingsPassword
+            })
         });
         const data = await res.json();
+        if (res.status === 401) {
+            verifiedSettingsPassword = '';
+            settingsControlsSection.classList.add('hidden');
+            settingsAuthSection.classList.remove('hidden');
+            authFeedback.textContent = data.message || 'Потрібно повторно ввести пароль';
+            authFeedback.className = 'reserve-feedback err';
+            return;
+        }
         if (res.ok && data.ok) {
             sliderTouched = false;
             showReserveFeedback(data.message || 'Резерв оновлено', true);
