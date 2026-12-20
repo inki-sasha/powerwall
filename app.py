@@ -18,10 +18,10 @@ pw = pypowerwall.Powerwall(
     gw_pwd="HLBYDSHMDA"
 )
 
-# --- НАЛАШТУВАННЯ TELEGRAM ---
-TG_BOT_TOKEN = "ВАШ_ТОКЕН_БОТА"   # Вставте ваш токен від @BotFather
-TG_CHAT_ID = "ВАШ_CHAT_ID"        # Вставте ваш числовий Chat ID
-LOW_BATTERY_THRESHOLD = 20        # Поріг сповіщення про низький заряд (%)
+# --- НАЛАШТУВАННЯ TELEGRAM ---                                     t.me/zmr_cnap_tesla_user_bot
+TG_BOT_TOKEN = "9038383214:AAEugtQ78uSilIcQ7X7YniCQPhV4TtcDbEs"   # Отримайте у @BotFather
+TG_CHAT_ID = "5122455332"                                         # Отримайте у @userinfobot або @getmyid_bot
+LOW_BATTERY_THRESHOLD = 25                                        # Поріг сповіщення про низький заряд (%)
 # -----------------------------
 
 HISTORY_FILE = "/home/sasha/powerwall/history.json"
