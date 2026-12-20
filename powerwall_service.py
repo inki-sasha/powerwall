@@ -6,15 +6,16 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 import pypowerwall
+
 from deye_service import get_deye_snapshot
+from voltage_automation import VoltageAutomation
+from voltage_settings import load_voltage_settings
 
 PW_HOST = os.getenv("PW_HOST", "192.168.91.1")
 PW_PASSWORD = os.getenv("PW_PASSWORD", "")
 PW_EMAIL = os.getenv("PW_EMAIL", "")
 PW_GW_PWD = os.getenv("PW_GW_PWD", "")
 PW_RSA_KEY_PATH = os.getenv("PW_RSA_KEY_PATH", "/home/sasha/powerwall/tedapi_rsa_private.pem")
-PW_WIFI_HOST = os.getenv("PW_WIFI_HOST", "")
-
 POWERWALL_POLL_INTERVAL = float(os.getenv("POWERWALL_POLL_INTERVAL", "5.0"))
 
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "")
@@ -23,7 +24,7 @@ LOW_BATTERY_THRESHOLD = float(os.getenv("LOW_BATTERY_THRESHOLD", "20"))
 
 HISTORY_FILE = os.getenv("HISTORY_FILE", "/home/sasha/powerwall/history.json")
 ENERGY_FILE = os.getenv("ENERGY_FILE", "/home/sasha/powerwall/energy_stats.json")
-MAX_POINTS = 17280  # 24 години при інтервалі 5 секунд (24 * 3600 / 5)
+MAX_POINTS = 17280
 
 RANGES_SECONDS = {
     "30m": 30 * 60,
@@ -33,42 +34,38 @@ RANGES_SECONDS = {
 }
 
 
-def _create_powerwall_client():
-    """Ініціалізує клієнт pypowerwall з підтримкою RSA-ключа TEDAPI v1r."""
-    kwargs = {
-        "host": PW_HOST,
-        "password": PW_PASSWORD,
-        "email": PW_EMAIL,
-        "gw_pwd": PW_GW_PWD
-    }
-    if PW_RSA_KEY_PATH and os.path.exists(PW_RSA_KEY_PATH):
-        kwargs["rsa_key_path"] = PW_RSA_KEY_PATH
-    if PW_WIFI_HOST:
-        kwargs["wifi_host"] = PW_WIFI_HOST
-
+def create_powerwall_client():
+    rsa_path = PW_RSA_KEY_PATH if (PW_RSA_KEY_PATH and os.path.exists(PW_RSA_KEY_PATH)) else None
     try:
-        return pypowerwall.Powerwall(**kwargs)
+        return pypowerwall.Powerwall(
+            host=PW_HOST,
+            password=PW_PASSWORD,
+            email=PW_EMAIL,
+            gw_pwd=PW_GW_PWD,
+            rsa_key_path=rsa_path
+        )
     except TypeError:
-        kwargs.pop("rsa_key_path", None)
-        kwargs.pop("wifi_host", None)
-        return pypowerwall.Powerwall(**kwargs)
+        return pypowerwall.Powerwall(
+            host=PW_HOST,
+            password=PW_PASSWORD,
+            email=PW_EMAIL,
+            gw_pwd=PW_GW_PWD
+        )
 
 
-pw = _create_powerwall_client()
+pw = create_powerwall_client()
 
 history_lock = threading.Lock()
 energy_lock = threading.Lock()
-pw_control_lock = threading.Lock()
-_worker_started = False
-_worker_lock = threading.Lock()
+worker_lock = threading.Lock()
+worker_started = False
 
 
 def send_telegram(text):
-    """Надсилає повідомлення у Telegram через стандартний urllib."""
     if not TG_BOT_TOKEN or TG_BOT_TOKEN == "ВАШ_ТОКЕН_БОТА":
-        return False, "Не вказано TG_BOT_TOKEN у файлі .env"
+        return False, "Не вказано TG_BOT_TOKEN"
     if not TG_CHAT_ID or TG_CHAT_ID == "ВАШ_CHAT_ID":
-        return False, "Не вказано TG_CHAT_ID у файлі .env"
+        return False, "Не вказано TG_CHAT_ID"
 
     try:
         url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
@@ -87,28 +84,30 @@ def send_telegram(text):
         return False, str(e)
 
 
-def set_powerwall_reserve(percent):
-    """Встановлює новий ліміт резерву батареї (0..100%) на Powerwall."""
+automation = VoltageAutomation(pw, send_telegram)
+
+
+def set_powerwall_reserve(new_reserve):
     try:
-        val = int(round(float(percent)))
+        val = int(round(float(new_reserve)))
     except (TypeError, ValueError):
         return False, "Некоректне значення резерву"
 
     if val < 0 or val > 100:
-        return False, "Значення резерву має бути від 0 до 100%"
+        return False, "Резерв має бути в межах від 0 до 100%"
 
-    with pw_control_lock:
-        try:
-            res = pw.set_reserve(val)
-            if res is False:
-                return False, "Шлюз відхилив зміну резерву (перевірте права RSA-ключа)"
-            return True, f"Резерв встановлено на {val}%"
-        except Exception as e:
-            return False, f"Помилка зміни резерву: {e}"
+    try:
+        if hasattr(pw, "set_reserve"):
+            pw.set_reserve(val)
+            automation.charge_paused = False
+            automation.saved_reserve = None
+            return True, f"Ліміт резерву встановлено на {val}%"
+        return False, "Метод set_reserve не підтримується поточною версією pypowerwall"
+    except Exception as e:
+        return False, f"Помилка зміни резерву: {e}"
 
 
 def get_phase_metrics():
-    """Отримує напругу (В), струм (А) та активну потужність (кВт) по фазах L1, L2, L3."""
     v1, v2, v3 = None, None, None
     i1, i2, i3 = None, None, None
     p1, p2, p3 = None, None, None
@@ -185,8 +184,10 @@ def save_json_file(path, data):
 
 history_data = load_json_file(HISTORY_FILE, [])[-MAX_POINTS:]
 energy_stats = load_json_file(ENERGY_FILE, {"daily": {}, "monthly": {}})
-energy_stats.setdefault("daily", {})
-energy_stats.setdefault("monthly", {})
+if "daily" not in energy_stats:
+    energy_stats["daily"] = {}
+if "monthly" not in energy_stats:
+    energy_stats["monthly"] = {}
 
 
 def get_energy_summary():
@@ -195,17 +196,22 @@ def get_energy_summary():
     yesterday_dt = now - timedelta(days=1)
     day_before_dt = now - timedelta(days=2)
 
+    yesterday_str = yesterday_dt.strftime("%Y-%m-%d")
+    day_before_str = day_before_dt.strftime("%Y-%m-%d")
+
     curr_month_str = now.strftime("%Y-%m")
-    prev_month_dt = now.replace(day=1) - timedelta(days=1)
+    first_day_curr_month = now.replace(day=1)
+    prev_month_dt = first_day_curr_month - timedelta(days=1)
     prev_month_str = prev_month_dt.strftime("%Y-%m")
 
     with energy_lock:
         d = energy_stats.get("daily", {})
         m = energy_stats.get("monthly", {})
+
         val_prev_month = m.get(prev_month_str, 0.0)
         val_curr_month = m.get(curr_month_str, 0.0)
-        val_day_before = d.get(day_before_dt.strftime("%Y-%m-%d"), 0.0)
-        val_yesterday = d.get(yesterday_dt.strftime("%Y-%m-%d"), 0.0)
+        val_day_before = d.get(day_before_str, 0.0)
+        val_yesterday = d.get(yesterday_str, 0.0)
         val_today = d.get(today_str, 0.0)
 
     return {
@@ -243,7 +249,7 @@ def get_filtered_history(range_key="2h"):
     return filtered
 
 
-def _powerwall_worker():
+def powerwall_worker():
     tick = 0
     last_grid_online = None
     offline_streak = 0
@@ -255,10 +261,14 @@ def _powerwall_worker():
         started_at = time.monotonic()
         try:
             level = pw.level()
+            reserve = pw.get_reserve()
             power_data = pw.power() or {}
             grid_status = pw.grid_status()
             v1, v2, v3, _, _, _, _, _, _ = get_phase_metrics()
-            deye_snap = get_deye_snapshot()
+            deye_now = get_deye_snapshot()
+
+            v_settings = load_voltage_settings()
+            automation.step(v1, level, reserve, v_settings)
 
             now_float = time.time()
             dt_sec = max(0.0, min(now_float - last_sample_ts, 30.0))
@@ -268,10 +278,6 @@ def _powerwall_worker():
                 site_w = power_data.get("site", 0) or 0
                 load_w = power_data.get("load", 0) or 0
                 bat_w = power_data.get("battery", 0) or 0
-
-                deye_soc = deye_snap.get("soc_raw") if deye_snap.get("online") else None
-                deye_load_w = deye_snap.get("load_w_raw") if deye_snap.get("online") else None
-                deye_load_kw = round(abs(deye_load_w) / 1000, 2) if deye_load_w is not None else None
 
                 load_kwh_delta = (abs(load_w) * dt_sec) / 3600000.0
                 now_dt = datetime.fromtimestamp(now_float)
@@ -292,24 +298,33 @@ def _powerwall_worker():
                         for old_m in sorted(energy_stats["monthly"].keys())[:-14]:
                             del energy_stats["monthly"][old_m]
 
+                deye_soc_pt = deye_now["soc_num"] if deye_now.get("online") else None
+                deye_load_pt = None
+                if deye_now.get("online"):
+                    try:
+                        deye_load_pt = round(float(deye_now.get("load_w", 0)) / 1000.0, 2)
+                    except (TypeError, ValueError):
+                        deye_load_pt = None
+
+                now_ts = int(now_float)
                 point = {
-                    "ts": int(now_float),
+                    "ts": now_ts,
                     "time": now_dt.strftime("%H:%M:%S"),
                     "level": round(level, 1),
-                    "deye_soc": deye_soc,
                     "load": round(abs(load_w) / 1000, 2),
-                    "deye_load": deye_load_kw,
                     "site": round(site_w / 1000, 2),
                     "battery": round(bat_w / 1000, 2),
                     "v1": v1,
                     "v2": v2,
-                    "v3": v3
+                    "v3": v3,
+                    "deye_soc": deye_soc_pt,
+                    "deye_load": deye_load_pt
                 }
 
                 with history_lock:
                     history_data.append(point)
                     if len(history_data) > MAX_POINTS:
-                        del history_data[0]
+                        del history_data[:len(history_data) - MAX_POINTS]
 
                 tick += 1
                 if tick >= 12:
@@ -363,17 +378,18 @@ def _powerwall_worker():
             pass
 
         elapsed = time.monotonic() - started_at
-        time.sleep(max(0.5, POWERWALL_POLL_INTERVAL - elapsed))
+        sleep_time = max(0.5, POWERWALL_POLL_INTERVAL - elapsed)
+        time.sleep(sleep_time)
 
 
 def start_powerwall_worker():
-    global _worker_started
-    with _worker_lock:
-        if _worker_started:
+    global worker_started
+    with worker_lock:
+        if worker_started:
             return
-        t = threading.Thread(target=_powerwall_worker, name="PowerwallPoller", daemon=True)
+        t = threading.Thread(target=powerwall_worker, name="PowerwallPoller", daemon=True)
         t.start()
-        _worker_started = True
+        worker_started = True
 
 
 def format_kw(watts):
@@ -406,30 +422,28 @@ def get_current_snapshot(range_key="2h"):
         bat_class = ""
 
     if site_w > 20:
-        site_status = "Імпорт"
+        site_status = "Імпорт із мережі"
         site_class = "status-orange"
     elif site_w < -20:
-        site_status = "Експорт"
+        site_status = "Експорт у мережу"
         site_class = "status-green"
     else:
         site_status = "Не використовується"
         site_class = ""
 
     pw_online = level is not None
-    if grid_status is not None:
-        gs_str = str(grid_status).upper()
-        grid_online = ("UP" in gs_str) or ("CONNECTED" in gs_str)
-    else:
-        grid_online = pw_online
-
-    level_num = round(level, 1) if level is not None else 0
-    level_str = f"{level_num}" if level is not None else "—"
+    level_num = round(level, 1) if pw_online else 0
+    level_str = f"{level_num}" if pw_online else "—"
     reserve_num = int(round(reserve)) if reserve is not None else 0
     reserve_str = f"{reserve_num}" if reserve is not None else "—"
+
+    gs_str = str(grid_status).upper() if grid_status is not None else ""
+    grid_online = ("UP" in gs_str) or ("CONNECTED" in gs_str)
 
     return {
         "pw_online": pw_online,
         "grid_online": grid_online,
+        "automation": automation.get_state(),
         "level": level_str,
         "level_num": level_num,
         "reserve": reserve_str,
