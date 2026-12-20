@@ -3,4 +3,4 @@ __pycache__/
 history.json
 energy_stats.json
 history.json.tmp
-
+.env

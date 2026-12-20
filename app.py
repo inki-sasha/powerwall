@@ -9,32 +9,65 @@ from flask import Flask, jsonify, render_template_string, request
 import pypowerwall
 from pysolarmanv5 import PySolarmanV5
 
+
+def load_env_file(filepath=None):
+    """Завантажує змінні з .env файлу в os.environ без зовнішніх залежностей."""
+    if filepath is None:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        filepath = os.path.join(base_dir, ".env")
+    if not os.path.exists(filepath):
+        return
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip()
+                if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+                    val = val[1:-1]
+                elif "#" in val:
+                    val = val.split("#", 1)[0].strip()
+                os.environ.setdefault(key, val)
+    except Exception:
+        pass
+
+
+load_env_file()
+
 app = Flask(__name__)
 
 # --- НАЛАШТУВАННЯ ПІДКЛЮЧЕННЯ POWERWALL ---
+PW_HOST = os.getenv("PW_HOST", "192.168.91.1")
+PW_PASSWORD = os.getenv("PW_PASSWORD", "")
+PW_EMAIL = os.getenv("PW_EMAIL", "")
+PW_GW_PWD = os.getenv("PW_GW_PWD", "")
+
 pw = pypowerwall.Powerwall(
-    host="192.168.91.1",
-    password="",
-    email="",
-    gw_pwd="HLBYDSHMDA"
+    host=PW_HOST,
+    password=PW_PASSWORD,
+    email=PW_EMAIL,
+    gw_pwd=PW_GW_PWD
 )
 
 # --- НАЛАШТУВАННЯ ПІДКЛЮЧЕННЯ DEYE ---
-DEYE_IP = "192.168.21.11"
-DEYE_SN = 1292548576
-DEYE_PORT = 8899
-DEYE_SLAVE_ID = 1
-DEYE_POLL_INTERVAL = 5.0       # Інтервал опитування Deye (сек)
-POWERWALL_POLL_INTERVAL = 5.0  # Інтервал опитування Powerwall (сек)
+DEYE_IP = os.getenv("DEYE_IP", "192.168.21.11")
+DEYE_SN = int(os.getenv("DEYE_SN", "1292548576"))
+DEYE_PORT = int(os.getenv("DEYE_PORT", "8899"))
+DEYE_SLAVE_ID = int(os.getenv("DEYE_SLAVE_ID", "1"))
+DEYE_POLL_INTERVAL = float(os.getenv("DEYE_POLL_INTERVAL", "5.0"))
+POWERWALL_POLL_INTERVAL = float(os.getenv("POWERWALL_POLL_INTERVAL", "5.0"))
 
 # --- НАЛАШТУВАННЯ TELEGRAM ---
-TG_BOT_TOKEN = "ВАШ_ТОКЕН_БОТА"   # Вставте ваш токен від @BotFather
-TG_CHAT_ID = "ВАШ_CHAT_ID"        # Вставте ваш числовий Chat ID
-LOW_BATTERY_THRESHOLD = 20        # Поріг сповіщення про низький заряд (%)
+TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "")
+TG_CHAT_ID = os.getenv("TG_CHAT_ID", "")
+LOW_BATTERY_THRESHOLD = float(os.getenv("LOW_BATTERY_THRESHOLD", "20"))
 # -----------------------------
 
-HISTORY_FILE = "/home/sasha/powerwall/history.json"
-ENERGY_FILE = "/home/sasha/powerwall/energy_stats.json"
+HISTORY_FILE = os.getenv("HISTORY_FILE", "/home/sasha/powerwall/history.json")
+ENERGY_FILE = os.getenv("ENERGY_FILE", "/home/sasha/powerwall/energy_stats.json")
 MAX_POINTS = 17280  # 24 години при інтервалі 5 секунд (24 * 3600 / 5)
 
 history_lock = threading.Lock()
@@ -135,9 +168,9 @@ def get_deye_snapshot():
 def send_telegram(text):
     """Надсилає повідомлення у Telegram через стандартний urllib без зайвих бібліотек."""
     if not TG_BOT_TOKEN or TG_BOT_TOKEN == "ВАШ_ТОКЕН_БОТА":
-        return False, "Не вказано TG_BOT_TOKEN у файлі app.py"
+        return False, "Не вказано TG_BOT_TOKEN у файлі .env"
     if not TG_CHAT_ID or TG_CHAT_ID == "ВАШ_CHAT_ID":
-        return False, "Не вказано TG_CHAT_ID у файлі app.py"
+        return False, "Не вказано TG_CHAT_ID у файлі .env"
 
     try:
         url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
