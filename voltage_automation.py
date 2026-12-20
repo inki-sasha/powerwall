@@ -5,7 +5,7 @@ import time
 class VoltageAutomation:
     """
     Автоматизація керування Tesla Powerwall за напругою фази L1:
-    1. Відключення/включення заряду батареї через зміну ліміту резерву (set_reserve).
+    1. Відключення/включення заряду батареї через встановлення ліміту резерву на 1% нижче поточного заряду (set_reserve).
     2. Перехід в автономний режим / повернення до мережі через TEDAPI (go_offgrid / set_grid_status).
     """
 
@@ -126,7 +126,7 @@ class VoltageAutomation:
             else:
                 self.ticks_offgrid_exit = 0
 
-        # --- ПРІОРИТЕТ 2: Відключення / включення заряду батареї через ліміт резерву ---
+        # --- ПРІОРИТЕТ 2: Відключення / включення заряду батареї через ліміт резерву (-1%) ---
         if not self.charge_paused:
             if 50.0 < v_l1 < charge_stop_v:
                 self.ticks_charge_stop += 1
@@ -134,7 +134,8 @@ class VoltageAutomation:
                 if self.ticks_charge_stop >= self.confirm_ticks:
                     self.ticks_charge_stop = 0
                     orig_res = int(round(current_reserve)) if current_reserve is not None else 100
-                    stop_res = max(0, int(level) - 5)
+                    # Знижуємо резерв на 1% нижче поточного заряду батареї (не нижче 0%)
+                    stop_res = max(0, int(round(level)) - 1)
                     if orig_res > stop_res:
                         try:
                             self._call_set_reserve(stop_res)

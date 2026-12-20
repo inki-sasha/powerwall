@@ -10,7 +10,10 @@ pw = pypowerwall.Powerwall(
 #    email="nosik.s@gmail.com"
 )
 
-pw.set_mode("self_consumption")   # Перемкнути на власне споживання
+#pw.set_mode("self_consumption")   # Перемкнути на власне споживання
+#pw.set_reserve(93)                # Встановити резерв заряду 50%
+pw.set_grid_charging(False)
+
 
 print(f"Версія прошивки: {pw.version()}")
 print(f"Рівень заряду: {pw.level()}%")
