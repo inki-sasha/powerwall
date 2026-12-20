@@ -24,6 +24,9 @@ HISTORY_FILE = os.getenv("HISTORY_FILE", "/home/sasha/powerwall/history.json")
 ENERGY_FILE = os.getenv("ENERGY_FILE", "/home/sasha/powerwall/energy_stats.json")
 MAX_POINTS = 17280
 
+# Кількість послідовних невдалих опитувань (~5 сек кожне) перед відправкою сповіщення про втрату зв'язку
+COMM_LOSS_STREAK_THRESHOLD = int(os.getenv("COMM_LOSS_STREAK_THRESHOLD", "6"))
+
 RANGES_SECONDS = {
     "30m": 30 * 60,
     "2h": 2 * 60 * 60,
@@ -245,6 +248,19 @@ def get_filtered_history(range_key="2h"):
     return filtered
 
 
+def _format_duration(seconds):
+    sec = max(1, int(round(seconds)))
+    if sec < 60:
+        return f"{sec} сек"
+    mins = sec // 60
+    rem_sec = sec % 60
+    if mins < 60:
+        return f"{mins} хв {rem_sec} сек" if rem_sec else f"{mins} хв"
+    hours = mins // 60
+    rem_min = mins % 60
+    return f"{hours} год {rem_min} хв"
+
+
 def powerwall_worker():
     tick = 0
     last_grid_online = None
@@ -254,16 +270,92 @@ def powerwall_worker():
     deye_low_bat_alerted = False
     last_sample_ts = time.time()
 
+    # Стан моніторингу зв'язку з Powerwall
+    pw_comm_alerted = False
+    pw_fail_streak = 0
+    pw_ok_streak = 0
+    pw_lost_ts = None
+
+    # Стан моніторингу зв'язку з Deye
+    deye_comm_alerted = False
+    deye_fail_streak = 0
+    deye_ok_streak = 0
+    deye_lost_ts = None
+    deye_seen_online = False
+
     while True:
         started_at = time.monotonic()
         try:
-            level = pw.level()
-            reserve = pw.get_reserve()
-            power_data = pw.power() or {}
-            grid_status = pw.grid_status()
-            v1, v2, v3, _, _, _, _, _, _ = get_phase_metrics()
+            level = None
+            reserve = None
+            power_data = {}
+            grid_status = None
+            v1 = v2 = v3 = None
+
+            try:
+                level = pw.level()
+                if level is not None:
+                    reserve = pw.get_reserve()
+                    power_data = pw.power() or {}
+                    grid_status = pw.grid_status()
+                    v1, v2, v3, _, _, _, _, _, _ = get_phase_metrics()
+            except Exception:
+                level = None
+
             deye_snap = get_deye_snapshot()
             v_settings = load_voltage_settings()
+
+            # --- 1. Контроль зв'язку з TESLA POWERWALL ---
+            if level is None:
+                pw_fail_streak += 1
+                pw_ok_streak = 0
+                if pw_fail_streak >= COMM_LOSS_STREAK_THRESHOLD and not pw_comm_alerted:
+                    pw_comm_alerted = True
+                    pw_lost_ts = time.time()
+                    send_telegram(
+                        f"⚠️ <b>Втрачено зв'язок із Tesla Powerwall!</b>\n"
+                        f"🌐 Шлюз <code>{PW_HOST}</code> не відповідає."
+                    )
+            else:
+                pw_ok_streak += 1
+                pw_fail_streak = 0
+                if pw_comm_alerted and pw_ok_streak >= 2:
+                    pw_comm_alerted = False
+                    downtime_str = _format_duration(time.time() - pw_lost_ts) if pw_lost_ts else "невідомо"
+                    pw_lost_ts = None
+                    send_telegram(
+                        f"✅ <b>Зв'язок із Tesla Powerwall відновлено!</b>\n"
+                        f"⏱ Час відсутності: <b>{downtime_str}</b>\n"
+                        f"🔋 Заряд батареї: <b>{round(level, 1)}%</b>"
+                    )
+
+            # --- 2. Контроль зв'язку з ІНВЕРТОРОМ DEYE ---
+            deye_is_online = bool(deye_snap.get("online"))
+            if deye_is_online:
+                deye_seen_online = True
+                deye_ok_streak += 1
+                deye_fail_streak = 0
+                if deye_comm_alerted and deye_ok_streak >= 2:
+                    deye_comm_alerted = False
+                    downtime_str = _format_duration(time.time() - deye_lost_ts) if deye_lost_ts else "невідомо"
+                    deye_lost_ts = None
+                    send_telegram(
+                        f"✅ <b>Зв'язок з інвертором Deye відновлено!</b>\n"
+                        f"⏱ Час відсутності: <b>{downtime_str}</b>\n"
+                        f"🔋 Заряд АКБ Deye: <b>{deye_snap.get('soc', '—')}%</b> ({deye_snap.get('bat_v', '—')} В)"
+                    )
+            else:
+                deye_fail_streak += 1
+                deye_ok_streak = 0
+                # Не надсилаємо помилку в перші ~10 сек після рестарту служби, поки потік Deye робить перше опитування
+                min_streak = COMM_LOSS_STREAK_THRESHOLD if deye_seen_online else max(COMM_LOSS_STREAK_THRESHOLD, 6)
+                if deye_fail_streak >= min_streak and not deye_comm_alerted:
+                    deye_comm_alerted = True
+                    deye_lost_ts = time.time()
+                    send_telegram(
+                        f"⚠️ <b>Втрачено зв'язок з інвертором Deye!</b>\n"
+                        f"📡 Логер Solarman не відповідає на запити."
+                    )
 
             # Автоматизація керування за напругою фази L1
             automation.step(v1, level, reserve, v_settings)
@@ -274,7 +366,7 @@ def powerwall_worker():
 
             # --- Сповіщення про низький заряд DEYE ---
             deye_low_thresh = float(v_settings.get("deye_low_bat_pct", 20))
-            if deye_snap.get("online"):
+            if deye_is_online:
                 deye_soc_val = float(deye_snap.get("soc_num", 0))
                 if deye_soc_val <= deye_low_thresh and not deye_low_bat_alerted:
                     deye_low_bat_alerted = True
@@ -312,7 +404,7 @@ def powerwall_worker():
 
                 deye_soc_hist = None
                 deye_load_hist = None
-                if deye_snap.get("online"):
+                if deye_is_online:
                     deye_soc_hist = deye_snap.get("soc_num")
                     try:
                         deye_load_hist = round(float(deye_snap.get("load_w", 0)) / 1000.0, 2)
