@@ -4,15 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tesla Powerwall & Deye — Моніторинг</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
     <div class="dashboard">
-        <div class="top-bar">
-            <div class="top-bar-spacer"></div>
+        <div class="topbar">
+            <div class="topbar-spacer"></div>
             <h1>Tesla Powerwall & Deye</h1>
-            <div class="top-bar-actions">
+            <div class="topbar-actions">
                 <button type="button" class="settings-btn" onclick="openSettingsModal()">⚙ Налаштування</button>
             </div>
         </div>
@@ -22,10 +22,8 @@
             <span id="errorText">{{ error or '' }}</span>
         </div>
 
-        <div id="mainContent" class="layout-columns {{ 'hidden' if error else '' }}">
-            <!-- ЛІВА КОЛОНКА: Фази, Powerwall, Deye та лічильники споживання -->
+        <div id="mainContent" class="layout-columns">
             <div class="col-left">
-                <!-- Напруга, струм та потужність по трьох фазах шлюзу -->
                 <div class="card">
                     <div class="label">Мережа по фазах (напруга / струм / потужність)</div>
                     <div class="phases-grid">
@@ -50,93 +48,91 @@
                     </div>
                 </div>
 
-                <!-- Картка Tesla Powerwall -->
                 <div class="card">
-                    <div class="sys-header">
+                    <div class="deye-header">
                         <div class="label">Tesla Powerwall</div>
-                        <div class="sys-badges">
-                            {% set auto_state = data.automation if data.automation is defined else {} %}
-                            <span class="auto-badge {{ 'offgrid' if auto_state.get('forced_offgrid') else ('paused' if auto_state.get('charge_paused') else 'hidden') }}" id="pwAutoBadge">
-                                {% if auto_state.get('forced_offgrid') %}
-                                    Автоматика: Off-Grid
-                                {% elif auto_state.get('charge_paused') %}
-                                    Автоматика: заряд стоп
-                                {% endif %}
-                            </span>
-                            <span class="sys-badge {{ '' if data.pw_online else 'offline' }}" id="pwBadge">
+                        <div class="badge-group">
+                            {% set auto = data.automation or {} %}
+                            {% if auto.forced_offgrid %}
+                                <span class="auto-badge offgrid" id="pwAutoBadge">Автоматика: Off-Grid</span>
+                            {% elif auto.charge_paused %}
+                                <span class="auto-badge paused" id="pwAutoBadge">Автоматика: заряд стоп</span>
+                            {% elif auto.fast_charge_active %}
+                                <span class="auto-badge fast" id="pwAutoBadge">Автоматика: швидкий заряд</span>
+                            {% else %}
+                                <span class="auto-badge hidden" id="pwAutoBadge"></span>
+                            {% endif %}
+                            <span class="deye-badge {{ '' if data.pw_online else 'offline' }}" id="pwBadge">
                                 {{ 'Онлайн' if data.pw_online else 'Офлайн' }}
                             </span>
                         </div>
                     </div>
-                    <div class="sys-soc-row">
+                    <div class="deye-soc-row">
                         <div class="value" id="levelVal">{{ data.level }}%</div>
                         <div class="sub-status" id="reserveVal">Резерв: {{ data.reserve }}%</div>
                     </div>
                     <div class="progress-bar">
                         <div class="progress-fill" id="levelBar" style="width: {{ data.level_num }}%;"></div>
                     </div>
-
-                    <div class="sys-metrics-grid">
-                        <div class="sys-box">
-                            <div class="sys-box-title">АКБ Powerwall</div>
-                            <div class="sys-box-val" id="batVal">{{ data.bat_kw }} кВт</div>
-                            <div class="sys-box-sub {{ data.bat_class }}" id="batStatus">{{ data.bat_status }}</div>
+                    <div class="deye-metrics-grid">
+                        <div class="deye-box">
+                            <div class="deye-box-title">АКБ Powerwall</div>
+                            <div class="deye-box-val" id="batVal">{{ data.bat_kw }} кВт</div>
+                            <div class="deye-box-sub {{ data.bat_class }}" id="batStatus">{{ data.bat_status }}</div>
                         </div>
-                        <div class="sys-box">
-                            <div class="sys-box-title">Мережа</div>
-                            <div class="sys-box-val" id="siteVal">{{ data.site_kw }} кВт</div>
-                            <div class="sys-box-sub {{ data.site_class }}" id="siteStatus">{{ data.site_status }}</div>
+                        <div class="deye-box">
+                            <div class="deye-box-title">Мережа</div>
+                            <div class="deye-box-val" id="siteVal">{{ data.site_kw }} кВт</div>
+                            <div class="deye-box-sub {{ data.site_class }}" id="siteStatus">{{ data.site_status }}</div>
                         </div>
-                        <div class="sys-box">
-                            <div class="sys-box-title">Будинок</div>
-                            <div class="sys-box-val" id="loadVal">{{ data.load_kw }} кВт</div>
-                            <div class="sys-box-sub">Споживання</div>
+                        <div class="deye-box">
+                            <div class="deye-box-title">Будинок</div>
+                            <div class="deye-box-val" id="loadVal">{{ data.load_kw }} кВт</div>
+                            <div class="deye-box-sub">Споживання</div>
                         </div>
                     </div>
                 </div>
 
-                <!-- Картка інвертора Deye -->
                 <div class="card">
-                    <div class="sys-header">
+                    <div class="deye-header">
                         <div class="label">Інвертор Deye</div>
-                        <span class="sys-badge {{ '' if data.deye.online else 'offline' }}" id="deyeBadge">
+                        <span class="deye-badge {{ '' if data.deye.online else 'offline' }}" id="deyeBadge">
                             {{ 'Онлайн' if data.deye.online else 'Офлайн' }}
                         </span>
                     </div>
-                    <div class="sys-soc-row">
+                    <div class="deye-soc-row">
                         <div class="value" id="deyeSocVal">{{ data.deye.soc }}%</div>
                         <div class="sub-status" id="deyeBatVVal">{{ data.deye.bat_v }} В</div>
                     </div>
                     <div class="progress-bar">
                         <div class="progress-fill deye-fill" id="deyeSocBar" style="width: {{ data.deye.soc_num }}%;"></div>
                     </div>
-                    <div class="sys-metrics-grid">
-                        <div class="sys-box">
-                            <div class="sys-box-title">АКБ Deye</div>
-                            <div class="sys-box-val" id="deyeBatWVal">{{ data.deye.bat_w }} Вт</div>
-                            <div class="sys-box-sub {{ data.deye.bat_class }}" id="deyeBatStatus">{{ data.deye.bat_status }}</div>
+                    <div class="deye-metrics-grid">
+                        <div class="deye-box">
+                            <div class="deye-box-title">АКБ Deye</div>
+                            <div class="deye-box-val" id="deyeBatWVal">{{ data.deye.bat_w }} Вт</div>
+                            <div class="deye-box-sub {{ data.deye.bat_class }}" id="deyeBatStatus">{{ data.deye.bat_status }}</div>
                         </div>
-                        <div class="sys-box">
-                            <div class="sys-box-title">Мережа вхід</div>
-                            <div class="sys-box-val" id="deyeGridVVal">{{ data.deye.grid_v }} В</div>
-                            <div class="sys-box-sub" id="deyeGridWVal">{{ data.deye.grid_w }} Вт</div>
+                        <div class="deye-box">
+                            <div class="deye-box-title">Мережа вхід</div>
+                            <div class="deye-box-val" id="deyeGridVVal">{{ data.deye.grid_v }} В</div>
+                            <div class="deye-box-sub" id="deyeGridWVal">{{ data.deye.grid_w }} Вт</div>
                         </div>
-                        <div class="sys-box">
-                            <div class="sys-box-title">Навантаження</div>
-                            <div class="sys-box-val" id="deyeLoadWVal">{{ data.deye.load_w }} Вт</div>
-                            <div class="sys-box-sub">Вихід Deye</div>
+                        <div class="deye-box">
+                            <div class="deye-box-title">Навантаження</div>
+                            <div class="deye-box-val" id="deyeLoadWVal">{{ data.deye.load_w }} Вт</div>
+                            <div class="deye-box-sub">Вихід Deye</div>
                         </div>
                     </div>
                 </div>
 
-                <!-- 5 лічильників спожитої електроенергії (кВт·год) + експорт -->
                 <div class="card card-grow">
-                    <div class="sys-header" style="margin-bottom: 8px;">
-                        <div class="label" style="margin-bottom: 0;">Спожито електроенергії (кВт·год)</div>
-                        <div style="display: flex; gap: 5px; flex-wrap: wrap;">
-                            <a href="/api/export?dataset=energy&format=csv" class="preset-btn" style="text-decoration: none; padding: 3px 7px; font-size: 11px;" title="Завантажити лічильники споживання у CSV">CSV</a>
-                            <a href="/api/export?dataset=energy&format=xlsx" class="preset-btn" style="text-decoration: none; padding: 3px 7px; font-size: 11px;" title="Завантажити лічильники споживання в Excel">Excel</a>
-                            <a href="/api/export?dataset=telemetry&format=csv&hours=24" class="preset-btn" style="text-decoration: none; padding: 3px 7px; font-size: 11px;" title="Завантажити погодинний/5-сек лог графіків за 24 год у CSV">Лог 24г</a>
+                    <div class="energy-header">
+                        <div class="label">Спожито електроенергії (кВт·год)</div>
+                        <div class="export-group">
+                            <button type="button" class="export-btn" onclick="exportStats('energy', 'csv')" title="Завантажити лічильники у CSV">CSV</button>
+                            <button type="button" class="export-btn" onclick="exportStats('energy', 'excel')" title="Завантажити лічильники у Excel">Excel</button>
+                            <button type="button" class="export-btn" onclick="exportStats('telemetry', 'csv')" title="Завантажити детальний лог за 24 години">Лог 24г</button>
                         </div>
                     </div>
                     <div class="energy-top-grid">
@@ -171,7 +167,6 @@
                 </div>
             </div>
 
-            <!-- ПРАВА КОЛОНКА: Перемикач діапазону та всі графіки -->
             <div class="col-right">
                 <div class="range-switcher">
                     <button type="button" class="range-btn" data-range="30m" onclick="setRange('30m')">30 хв</button>
@@ -211,130 +206,110 @@
 
     <!-- Модальне вікно налаштувань -->
     <div id="settingsModal" class="modal-backdrop hidden" onclick="handleBackdropClick(event)">
-        <div class="modal-card">
+        <div class="modal-dialog modal-wide">
             <div class="modal-header">
-                <h2>Налаштування системи</h2>
-                <button type="button" class="modal-close-btn" onclick="closeSettingsModal()">✕</button>
+                <div class="modal-title">Налаштування системи</div>
+                <button type="button" class="modal-close" onclick="closeSettingsModal()">✕</button>
             </div>
 
-            <!-- Екран введення пароля -->
-            <div id="settingsAuthSection" class="modal-section">
-                <div class="label">Доступ захищено паролем</div>
-                <form class="auth-form" onsubmit="submitSettingsAuth(event)">
-                    <input
-                        type="password"
-                        id="settingsPasswordInput"
-                        class="password-input"
-                        placeholder="Введіть пароль налаштувань"
-                        autocomplete="current-password"
-                        required
-                    >
-                    <button type="submit" id="unlockSettingsBtn" class="apply-btn">Увійти</button>
+            <div id="settingsAuthSection" class="modal-body">
+                <div class="auth-hint">Введіть пароль для доступу до керування параметрами</div>
+                <form onsubmit="submitSettingsAuth(event)" class="auth-form">
+                    <input type="password" id="settingsPwdInput" class="pwd-input" placeholder="Пароль налаштувань" autocomplete="current-password">
+                    <button type="submit" class="reserve-apply-btn" id="settingsAuthBtn">Увійти</button>
                 </form>
-                <div id="authFeedback" class="reserve-feedback hidden"></div>
+                <div class="reserve-feedback" id="settingsAuthFeedback"></div>
             </div>
 
-            <!-- Секція налаштувань (відкривається після введення пароля) -->
-            <div id="settingsControlsSection" class="modal-section hidden">
-                <div class="label">Tesla Powerwall — Ручний ліміт резерву</div>
-                <div class="reserve-control">
-                    <div class="reserve-control-top">
-                        <span>Мінімальний запас: <strong id="reserveSliderLabel">{{ data.reserve }}%</strong></span>
-                        <div class="reserve-presets">
-                            <button type="button" class="preset-btn" onclick="setReservePreset(20)">20%</button>
-                            <button type="button" class="preset-btn" onclick="setReservePreset(50)">50%</button>
-                            <button type="button" class="preset-btn" onclick="setReservePreset(80)">80%</button>
-                            <button type="button" class="preset-btn" onclick="setReservePreset(100)">100%</button>
-                        </div>
+            <div id="settingsControlsSection" class="modal-body hidden">
+                <div class="settings-section">
+                    <div class="settings-section-title">Ліміт резерву Tesla Powerwall (ручний)</div>
+                    <div class="modal-reserve-row">
+                        <span class="modal-reserve-caption">Поточне значення на шлюзі:</span>
+                        <span class="modal-reserve-current" id="modalCurrentReserve">{{ data.reserve }}%</span>
                     </div>
-                    <div class="reserve-slider-row">
-                        <input type="range" id="reserveSlider" min="0" max="100" step="5" value="{{ data.reserve_num }}">
-                        <button type="button" id="applyReserveBtn" class="apply-btn" onclick="applyReserve()">Задати</button>
+
+                    <div class="reserve-controls">
+                        <input type="range" id="reserveSlider" min="0" max="100" step="5" value="{{ data.reserve if data.reserve != '—' else 50 }}" oninput="onReserveSliderInput(this.value)">
+                        <span class="reserve-target-val" id="reserveTargetVal">{{ data.reserve if data.reserve != '—' else 50 }}%</span>
+                        <button type="button" class="reserve-apply-btn" id="reserveApplyBtn" onclick="applyReserve()">Задати</button>
                     </div>
-                    <div id="reserveFeedback" class="reserve-feedback hidden"></div>
+
+                    <div class="reserve-presets">
+                        <button type="button" class="preset-btn" onclick="setReservePreset(20)">20%</button>
+                        <button type="button" class="preset-btn" onclick="setReservePreset(50)">50%</button>
+                        <button type="button" class="preset-btn" onclick="setReservePreset(80)">80%</button>
+                        <button type="button" class="preset-btn" onclick="setReservePreset(100)">100%</button>
+                    </div>
+                    <div class="reserve-feedback" id="reserveFeedback"></div>
                 </div>
 
-                <div class="label voltage-section-label">Параметри автоматизації та сповіщень</div>
-                <form class="voltage-control" onsubmit="saveVoltageSettings(event)">
-                    <div class="voltage-field-row">
-                        <label for="minReservePctInput">Мінімальний рівень заряду (резерв для Off-Grid)</label>
-                        <div class="voltage-input-wrap">
-                            <input type="number" id="minReservePctInput" step="1" min="0" max="99" value="{{ data.voltage_settings.min_reserve_pct }}" required>
-                            <span>%</span>
+                {% set vs = data.voltage_settings or {} %}
+                <div class="settings-section settings-divider">
+                    <div class="settings-section-title">Параметри автоматизації за напругою фази L1</div>
+
+                    <div class="voltage-grid">
+                        <div class="voltage-field">
+                            <label for="minReserveInput">Мінімальний рівень заряду (%)</label>
+                            <input type="number" id="minReserveInput" min="0" max="100" step="1" class="num-input" value="{{ vs.min_reserve_pct if vs.min_reserve_pct is defined else 20 }}">
+                        </div>
+                        <div class="voltage-field">
+                            <label for="maxReserveInput">Максимальний рівень заряду (%)</label>
+                            <input type="number" id="maxReserveInput" min="0" max="100" step="1" class="num-input" value="{{ vs.max_reserve_pct if vs.max_reserve_pct is defined else 98 }}">
+                        </div>
+                        <div class="voltage-field">
+                            <label for="chargeStopVInput">Напруга відключення заряду батареї (В)</label>
+                            <input type="number" id="chargeStopVInput" min="100" max="270" step="0.5" class="num-input" value="{{ vs.charge_stop_v if vs.charge_stop_v is defined else 185 }}">
+                        </div>
+                        <div class="voltage-field">
+                            <label for="chargeStartVInput">Напруга включення заряду батареї (В)</label>
+                            <input type="number" id="chargeStartVInput" min="100" max="270" step="0.5" class="num-input" value="{{ vs.charge_start_v if vs.charge_start_v is defined else 195 }}">
+                        </div>
+                        <div class="voltage-field">
+                            <label for="fastChargeStartVInput">Напруга включення швидкого заряду 3.7 кВт (В)</label>
+                            <input type="number" id="fastChargeStartVInput" min="100" max="270" step="0.5" class="num-input" value="{{ vs.fast_charge_start_v if vs.fast_charge_start_v is defined else 215 }}">
+                        </div>
+                        <div class="voltage-field">
+                            <label for="fastChargeStopVInput">Напруга повернення на звичайний заряд 1.85 кВт (В)</label>
+                            <input type="number" id="fastChargeStopVInput" min="100" max="270" step="0.5" class="num-input" value="{{ vs.fast_charge_stop_v if vs.fast_charge_stop_v is defined else 205 }}">
+                        </div>
+                        <div class="voltage-field">
+                            <label for="offgridEnterVInput">Напруга переходу на автономний режим від батареї (В)</label>
+                            <input type="number" id="offgridEnterVInput" min="100" max="270" step="0.5" class="num-input" value="{{ vs.offgrid_enter_v if vs.offgrid_enter_v is defined else 170 }}">
+                        </div>
+                        <div class="voltage-field">
+                            <label for="offgridExitVInput">Напруга відключення автономного режиму (В)</label>
+                            <input type="number" id="offgridExitVInput" min="100" max="270" step="0.5" class="num-input" value="{{ vs.offgrid_exit_v if vs.offgrid_exit_v is defined else 180 }}">
                         </div>
                     </div>
 
-                    <div class="voltage-field-row">
-                        <label for="maxReservePctInput">Максимальний рівень заряду (цільовий резерв)</label>
-                        <div class="voltage-input-wrap">
-                            <input type="number" id="maxReservePctInput" step="1" min="1" max="100" value="{{ data.voltage_settings.max_reserve_pct }}" required>
-                            <span>%</span>
+                    <div class="settings-section-title" style="margin-top: 14px;">Сповіщення Telegram</div>
+                    <div class="voltage-grid">
+                        <div class="voltage-field">
+                            <label for="pwLowBatInput">Поріг сповіщення про низький заряд Powerwall (%)</label>
+                            <input type="number" id="pwLowBatInput" min="0" max="100" step="1" class="num-input" value="{{ vs.pw_low_bat_pct if vs.pw_low_bat_pct is defined else 25 }}">
+                        </div>
+                        <div class="voltage-field">
+                            <label for="deyeLowBatInput">Поріг сповіщення про низький заряд Deye (%)</label>
+                            <input type="number" id="deyeLowBatInput" min="0" max="100" step="1" class="num-input" value="{{ vs.deye_low_bat_pct if vs.deye_low_bat_pct is defined else 20 }}">
                         </div>
                     </div>
 
-                    <div class="voltage-field-row">
-                        <label for="chargeStopVInput">Напруга відключення заряду батареї</label>
-                        <div class="voltage-input-wrap">
-                            <input type="number" id="chargeStopVInput" step="0.5" min="100" max="270" value="{{ data.voltage_settings.charge_stop_v }}" required>
-                            <span>В</span>
-                        </div>
-                    </div>
-
-                    <div class="voltage-field-row">
-                        <label for="chargeStartVInput">Напруга включення заряду батареї</label>
-                        <div class="voltage-input-wrap">
-                            <input type="number" id="chargeStartVInput" step="0.5" min="100" max="270" value="{{ data.voltage_settings.charge_start_v }}" required>
-                            <span>В</span>
-                        </div>
-                    </div>
-
-                    <div class="voltage-field-row">
-                        <label for="offgridEnterVInput">Напруга переходу на автономний режим від батареї</label>
-                        <div class="voltage-input-wrap">
-                            <input type="number" id="offgridEnterVInput" step="0.5" min="100" max="270" value="{{ data.voltage_settings.offgrid_enter_v }}" required>
-                            <span>В</span>
-                        </div>
-                    </div>
-
-                    <div class="voltage-field-row">
-                        <label for="offgridExitVInput">Напруга відключення автономного режиму</label>
-                        <div class="voltage-input-wrap">
-                            <input type="number" id="offgridExitVInput" step="0.5" min="100" max="270" value="{{ data.voltage_settings.offgrid_exit_v }}" required>
-                            <span>В</span>
-                        </div>
-                    </div>
-
-                    <div class="voltage-field-row">
-                        <label for="pwLowBatPctInput">Поріг сповіщення про низький заряд Powerwall</label>
-                        <div class="voltage-input-wrap">
-                            <input type="number" id="pwLowBatPctInput" step="1" min="0" max="100" value="{{ data.voltage_settings.pw_low_bat_pct }}" required>
-                            <span>%</span>
-                        </div>
-                    </div>
-
-                    <div class="voltage-field-row">
-                        <label for="deyeLowBatPctInput">Поріг сповіщення про низький заряд Deye</label>
-                        <div class="voltage-input-wrap">
-                            <input type="number" id="deyeLowBatPctInput" step="1" min="0" max="100" value="{{ data.voltage_settings.deye_low_bat_pct }}" required>
-                            <span>%</span>
-                        </div>
-                    </div>
-
-                    <div class="voltage-actions-row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px; align-items: center;">
-                        <div style="display: flex; flex-direction: column; gap: 6px;">
-                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                                <button type="button" id="testPwAlertBtn" class="preset-btn" style="padding: 7px 10px; font-size: 12px;" onclick="sendTestAlert('powerwall')">Тест АКБ PW</button>
-                                <button type="button" id="testDeyeAlertBtn" class="preset-btn" style="padding: 7px 10px; font-size: 12px;" onclick="sendTestAlert('deye')">Тест АКБ Deye</button>
+                    <div class="voltage-actions">
+                        <div class="test-alerts-wrap">
+                            <div class="test-alerts-group">
+                                <button type="button" class="test-alert-btn" id="testPwAlertBtn" onclick="sendTestAlert('powerwall')">Тест АКБ Powerwall</button>
+                                <button type="button" class="test-alert-btn" id="testDeyeAlertBtn" onclick="sendTestAlert('deye')">Тест АКБ Deye</button>
                             </div>
-                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                                <button type="button" id="testPwCommBtn" class="preset-btn" style="padding: 7px 10px; font-size: 12px;" onclick="sendTestAlert('pw_comm')">Тест зв'язку PW</button>
-                                <button type="button" id="testDeyeCommBtn" class="preset-btn" style="padding: 7px 10px; font-size: 12px;" onclick="sendTestAlert('deye_comm')">Тест зв'язку Deye</button>
+                            <div class="test-alerts-group">
+                                <button type="button" class="test-alert-btn" id="testPwCommBtn" onclick="sendTestAlert('pw_comm')">Тест зв'язку PW</button>
+                                <button type="button" class="test-alert-btn" id="testDeyeCommBtn" onclick="sendTestAlert('deye_comm')">Тест зв'язку Deye</button>
                             </div>
                         </div>
-                        <button type="submit" id="saveVoltageBtn" class="apply-btn">Зберегти параметри</button>
+                        <button type="button" class="reserve-apply-btn" id="voltageSaveBtn" onclick="saveVoltageSettings()">Зберегти параметри</button>
                     </div>
-                    <div id="voltageFeedback" class="reserve-feedback hidden"></div>
-                </form>
+                    <div class="reserve-feedback" id="voltageFeedback"></div>
+                </div>
             </div>
         </div>
     </div>

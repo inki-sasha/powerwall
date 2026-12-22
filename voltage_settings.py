@@ -2,86 +2,87 @@ import json
 import os
 import threading
 
-VOLTAGE_SETTINGS_FILE = os.getenv("VOLTAGE_SETTINGS_FILE", "/home/sasha/powerwall/voltage_settings.json")
-
-DEFAULT_LOW_PW = int(round(float(os.getenv("LOW_BATTERY_THRESHOLD", "20"))))
+SETTINGS_FILE = os.getenv("VOLTAGE_SETTINGS_FILE", "/home/sasha/powerwall/voltage_settings.json")
+_settings_lock = threading.Lock()
 
 DEFAULT_VOLTAGE_SETTINGS = {
-    "charge_stop_v": 190.0,
-    "charge_start_v": 200.0,
-    "offgrid_enter_v": 175.0,
-    "offgrid_exit_v": 195.0,
+    "charge_stop_v": 185.0,
+    "charge_start_v": 195.0,
+    "fast_charge_start_v": 215.0,
+    "fast_charge_stop_v": 205.0,
+    "offgrid_enter_v": 170.0,
+    "offgrid_exit_v": 180.0,
     "min_reserve_pct": 20,
-    "max_reserve_pct": 95,
-    "pw_low_bat_pct": DEFAULT_LOW_PW,
+    "max_reserve_pct": 98,
+    "pw_low_bat_pct": int(float(os.getenv("LOW_BATTERY_THRESHOLD", "25"))),
     "deye_low_bat_pct": 20
 }
 
-INT_KEYS = ("min_reserve_pct", "max_reserve_pct", "pw_low_bat_pct", "deye_low_bat_pct")
-FLOAT_KEYS = ("charge_stop_v", "charge_start_v", "offgrid_enter_v", "offgrid_exit_v")
 
-_settings_lock = threading.Lock()
-
-
-def load_voltage_settings():
+def get_voltage_settings():
+    """Повертає актуальні налаштування порогів напруги, лімітів резерву та сповіщень з файлу."""
     with _settings_lock:
-        if os.path.exists(VOLTAGE_SETTINGS_FILE):
+        result = dict(DEFAULT_VOLTAGE_SETTINGS)
+        if os.path.exists(SETTINGS_FILE):
             try:
-                with open(VOLTAGE_SETTINGS_FILE, "r", encoding="utf-8") as f:
-                    raw = json.load(f)
-                if isinstance(raw, dict):
-                    merged = dict(DEFAULT_VOLTAGE_SETTINGS)
-                    for k in DEFAULT_VOLTAGE_SETTINGS:
-                        if k in raw and raw[k] is not None:
-                            if k in INT_KEYS:
-                                merged[k] = int(round(float(raw[k])))
+                with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    for key in DEFAULT_VOLTAGE_SETTINGS:
+                        if key in data and data[key] is not None:
+                            if key in ("min_reserve_pct", "max_reserve_pct", "pw_low_bat_pct", "deye_low_bat_pct"):
+                                result[key] = int(round(float(data[key])))
                             else:
-                                merged[k] = round(float(raw[k]), 1)
-                    return merged
+                                result[key] = round(float(data[key]), 1)
             except Exception:
                 pass
-        return dict(DEFAULT_VOLTAGE_SETTINGS)
+        return result
 
 
-def save_voltage_settings(payload):
-    if not isinstance(payload, dict):
-        return False, "Некоректний формат параметрів", load_voltage_settings()
+load_voltage_settings = get_voltage_settings
 
-    cleaned = {}
-    for k in FLOAT_KEYS:
-        if k not in payload:
-            return False, f"Відсутній параметр: {k}", load_voltage_settings()
-        try:
-            val = round(float(payload[k]), 1)
-        except (TypeError, ValueError):
-            return False, f"Некоректне числове значення для {k}", load_voltage_settings()
 
-        if val < 100.0 or val > 270.0:
-            return False, "Значення напруги мають бути в межах від 100 до 270 В", load_voltage_settings()
-        cleaned[k] = val
+def save_voltage_settings(new_values):
+    """Перевіряє та зберігає налаштування у файл JSON атомарно."""
+    current = get_voltage_settings()
 
-    for k in INT_KEYS:
-        if k not in payload:
-            return False, f"Відсутній параметр: {k}", load_voltage_settings()
-        try:
-            val = int(round(float(payload[k])))
-        except (TypeError, ValueError):
-            return False, f"Некоректне значення для {k}", load_voltage_settings()
+    float_fields = (
+        "charge_stop_v",
+        "charge_start_v",
+        "fast_charge_start_v",
+        "fast_charge_stop_v",
+        "offgrid_enter_v",
+        "offgrid_exit_v"
+    )
+    for key in float_fields:
+        if key in new_values and new_values[key] != "" and new_values[key] is not None:
+            try:
+                val = float(str(new_values[key]).replace(",", "."))
+            except (TypeError, ValueError):
+                raise ValueError(f"Некоректне значення напруги для {key}")
+            if val < 100.0 or val > 270.0:
+                raise ValueError(f"Значення {key} має бути в межах 100–270 В")
+            current[key] = round(val, 1)
 
-        if val < 0 or val > 100:
-            return False, "Відсоткові значення мають бути в межах від 0 до 100%", load_voltage_settings()
-        cleaned[k] = val
+    int_fields = ("min_reserve_pct", "max_reserve_pct", "pw_low_bat_pct", "deye_low_bat_pct")
+    for key in int_fields:
+        if key in new_values and new_values[key] != "" and new_values[key] is not None:
+            try:
+                val = int(round(float(str(new_values[key]).replace(",", "."))))
+            except (TypeError, ValueError):
+                raise ValueError(f"Некоректне значення відсотка для {key}")
+            if val < 0 or val > 100:
+                raise ValueError(f"Значення {key} має бути в межах 0–100%")
+            current[key] = val
 
-    if cleaned["min_reserve_pct"] >= cleaned["max_reserve_pct"]:
-        return False, "Мінімальний рівень резерву має бути меншим за максимальний", load_voltage_settings()
+    if current["min_reserve_pct"] >= current["max_reserve_pct"]:
+        raise ValueError("Мінімальний рівень заряду має бути меншим за максимальний")
 
     with _settings_lock:
-        try:
-            os.makedirs(os.path.dirname(VOLTAGE_SETTINGS_FILE), exist_ok=True)
-            tmp_file = VOLTAGE_SETTINGS_FILE + ".tmp"
-            with open(tmp_file, "w", encoding="utf-8") as f:
-                json.dump(cleaned, f, indent=2, ensure_ascii=False)
-            os.replace(tmp_file, VOLTAGE_SETTINGS_FILE)
-            return True, "Параметри автоматизації та сповіщень збережено", cleaned
-        except Exception as e:
-            return False, f"Помилка запису файлу налаштувань: {e}", load_voltage_settings()
+        os.makedirs(os.path.dirname(os.path.abspath(SETTINGS_FILE)), exist_ok=True)
+        tmp_file = SETTINGS_FILE + ".tmp"
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(current, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_file, SETTINGS_FILE)
+
+    return current

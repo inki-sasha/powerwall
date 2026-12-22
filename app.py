@@ -1,60 +1,72 @@
 import csv
-from datetime import datetime
 import hmac
 import io
 import json
 import os
+from datetime import datetime
 from flask import Flask, Response, jsonify, render_template, request
-from deye_service import get_deye_snapshot, start_deye_worker
-from history_db import get_all_energy_rows, get_telemetry_export_rows
-from powerwall_service import (
-    PW_HOST,
-    get_current_snapshot,
-    send_telegram,
-    set_powerwall_reserve,
-    start_powerwall_worker
-)
-from voltage_settings import load_voltage_settings, save_voltage_settings
 
 
-def load_env_file(path="/home/sasha/powerwall/.env"):
-    if not os.path.exists(path):
+def load_env_file(env_path=None):
+    """Завантажує змінні оточення з файлу .env без зовнішніх бібліотек."""
+    if env_path is None:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        env_path = os.path.join(base_dir, ".env")
+    if not os.path.exists(env_path):
         return
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, val = line.split("=", 1)
                 key = key.strip()
                 val = val.strip()
-                if val and val[0] not in ('"', "'") and "#" in val:
-                    val = val.split("#", 1)[0].strip()
-                if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
                     val = val[1:-1]
-                os.environ.setdefault(key, val)
+                elif "#" in val:
+                    val = val.split("#", 1)[0].strip()
+                if key and key not in os.environ:
+                    os.environ[key] = val
     except Exception:
         pass
 
 
 load_env_file()
 
+from deye_service import get_deye_snapshot, start_deye_worker  # noqa: E402
+from history_db import (  # noqa: E402
+    RANGES_SECONDS,
+    get_energy_export_rows,
+    get_telemetry_export_rows
+)
+from powerwall_service import (  # noqa: E402
+    DEYE_IP,
+    PW_HOST,
+    get_current_snapshot,
+    send_telegram,
+    set_powerwall_reserve,
+    start_powerwall_worker
+)
+from voltage_settings import get_voltage_settings, save_voltage_settings  # noqa: E402
+
 app = Flask(__name__)
 
-SETTINGS_PASSWORD = os.getenv("SETTINGS_PASSWORD", "")
+SETTINGS_PASSWORD = os.getenv("SETTINGS_PASSWORD", "").strip()
 
 start_deye_worker()
 start_powerwall_worker()
 
 
-def check_settings_password(provided):
+def check_settings_password(provided_pwd):
+    """Перевіряє пароль доступу до налаштувань."""
     if not SETTINGS_PASSWORD:
-        return False, "Пароль не налаштовано у файлі .env (SETTINGS_PASSWORD)"
-    if not provided or not isinstance(provided, str):
+        return False, "Пароль SETTINGS_PASSWORD не задано у файлі .env"
+    if not isinstance(provided_pwd, str) or not provided_pwd:
         return False, "Введіть пароль"
-    if hmac.compare_digest(provided, SETTINGS_PASSWORD):
-        return True, "Доступ дозволено"
+    if hmac.compare_digest(provided_pwd.encode("utf-8"), SETTINGS_PASSWORD.encode("utf-8")):
+        return True, "OK"
     return False, "Невірний пароль"
 
 
@@ -74,7 +86,6 @@ def index():
             "level": "—",
             "level_num": 0,
             "reserve": "—",
-            "reserve_num": 0,
             "load_kw": "—",
             "bat_kw": "—",
             "bat_status": "",
@@ -94,9 +105,13 @@ def index():
             "p_l1": "—",
             "p_l2": "—",
             "p_l3": "—",
+            "automation": {
+                "charge_paused": False,
+                "forced_offgrid": False,
+                "fast_charge_active": False
+            },
+            "voltage_settings": get_voltage_settings(),
             "deye": get_deye_snapshot(),
-            "voltage_settings": load_voltage_settings(),
-            "automation": {"charge_paused": False, "forced_offgrid": False},
             "energy": {
                 "prev_month_label": "—",
                 "prev_month_kwh": "0.00",
@@ -109,7 +124,7 @@ def index():
                 "today_label": "—",
                 "today_kwh": "0.00"
             },
-            "updated_at": "--:--:--"
+            "updated_at": datetime.now().strftime("%H:%M:%S")
         }
         return render_template(
             "index.html",
@@ -122,7 +137,7 @@ def index():
 @app.route("/api/data")
 def api_data():
     range_key = request.args.get("range", "2h")
-    if range_key not in ("30m", "2h", "8h", "24h"):
+    if range_key not in RANGES_SECONDS:
         range_key = "2h"
     try:
         return jsonify(get_current_snapshot(range_key))
@@ -130,202 +145,198 @@ def api_data():
         return jsonify({"error": str(e)}), 500
 
 
-@app.route("/api/auth-settings", methods=["POST"])
-def api_auth_settings():
-    body = request.get_json(silent=True) or {}
-    ok, msg = check_settings_password(body.get("password", ""))
-    status_code = 200 if ok else 401
-    return jsonify({"ok": ok, "message": msg}), status_code
+@app.route("/api/settings/auth", methods=["POST"])
+def api_settings_auth():
+    payload = request.get_json(silent=True) or {}
+    ok, msg = check_settings_password(payload.get("password", ""))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 401
+    return jsonify({
+        "ok": True,
+        "voltage_settings": get_voltage_settings()
+    })
 
 
 @app.route("/api/reserve", methods=["POST"])
 def api_reserve():
-    body = request.get_json(silent=True) or {}
-    auth_ok, auth_msg = check_settings_password(body.get("password", ""))
-    if not auth_ok:
-        return jsonify({"ok": False, "message": auth_msg}), 401
+    payload = request.get_json(silent=True) or {}
+    ok, msg = check_settings_password(payload.get("password", ""))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 401
 
-    if "reserve" not in body:
-        return jsonify({"ok": False, "message": "Не передано значення reserve"}), 400
-    ok, msg = set_powerwall_reserve(body["reserve"])
-    status_code = 200 if ok else 500
-    return jsonify({"ok": ok, "message": msg}), status_code
+    if "reserve" not in payload:
+        return jsonify({"ok": False, "error": "Не вказано значення reserve"}), 400
+    try:
+        target = int(payload["reserve"])
+        if target < 0 or target > 100:
+            return jsonify({"ok": False, "error": "Резерв має бути від 0 до 100%"}), 400
+        applied = set_powerwall_reserve(target)
+        return jsonify({"ok": True, "reserve": applied})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
 
 
 @app.route("/api/voltage-settings", methods=["POST"])
 def api_voltage_settings():
-    body = request.get_json(silent=True) or {}
-    auth_ok, auth_msg = check_settings_password(body.get("password", ""))
-    if not auth_ok:
-        return jsonify({"ok": False, "message": auth_msg}), 401
+    payload = request.get_json(silent=True) or {}
+    ok, msg = check_settings_password(payload.get("password", ""))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 401
 
-    ok, msg, saved = save_voltage_settings(body.get("settings", {}))
-    status_code = 200 if ok else 400
-    return jsonify({"ok": ok, "message": msg, "settings": saved}), status_code
+    try:
+        saved = save_voltage_settings(payload)
+        return jsonify({"ok": True, "voltage_settings": saved})
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
 
 
 @app.route("/api/test-alert", methods=["POST"])
 def api_test_alert():
-    body = request.get_json(silent=True) or {}
-    auth_ok, auth_msg = check_settings_password(body.get("password", ""))
-    if not auth_ok:
-        return jsonify({"ok": False, "message": auth_msg}), 401
+    payload = request.get_json(silent=True) or {}
+    ok, msg = check_settings_password(payload.get("password", ""))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 401
 
-    target = body.get("target", "")
-    v_settings = load_voltage_settings()
+    target = str(payload.get("target", "")).strip().lower()
+    vs = get_voltage_settings()
 
-    if target == "powerwall":
-        thresh = v_settings.get("pw_low_bat_pct", 20)
-        try:
+    try:
+        if target == "powerwall":
+            threshold = int(round(float(payload.get("pw_low_bat_pct", vs.get("pw_low_bat_pct", 25)))))
             snap = get_current_snapshot("30m")
-            lvl = snap.get("level", "—")
-            load_kw = snap.get("load_kw", "—")
-        except Exception:
-            lvl = "—"
-            load_kw = "—"
-        msg_text = (
-            f"🧪 <b>ТЕСТ: Низький заряд Powerwall</b>\n"
-            f"🔋 Поточний заряд: <b>{lvl}%</b> (заданий поріг: <b>{thresh}%</b>)\n"
-            f"🏠 Споживання будинку: <b>{load_kw} кВт</b>"
-        )
-    elif target == "deye":
-        thresh = v_settings.get("deye_low_bat_pct", 20)
-        deye = get_deye_snapshot()
-        soc = deye.get("soc", "—")
-        bat_v = deye.get("bat_v", "—")
-        load_w = deye.get("load_w", "—")
-        msg_text = (
-            f"🧪 <b>ТЕСТ: Низький заряд Deye</b>\n"
-            f"🔋 Поточний заряд: <b>{soc}%</b> (заданий поріг: <b>{thresh}%</b>)\n"
-            f"⚡ Напруга АКБ Deye: <b>{bat_v} В</b>\n"
-            f"🔌 Навантаження Deye: <b>{load_w} Вт</b>"
-        )
-    elif target == "pw_comm":
-        msg_text = (
-            f"🧪 <b>ТЕСТ: Втрата зв'язку з Tesla Powerwall</b>\n"
-            f"⚠️ Шлюз <code>{PW_HOST}</code> не відповідає на запити."
-        )
-    elif target == "deye_comm":
-        deye_ip = os.getenv("DEYE_IP", "192.168.21.11")
-        msg_text = (
-            f"🧪 <b>ТЕСТ: Втрата зв'язку з інвертором Deye</b>\n"
-            f"📡 Логер Solarman (<code>{deye_ip}</code>) не відповідає на запити."
-        )
-    else:
-        return jsonify({"ok": False, "message": "Невідомий тип сповіщення"}), 400
+            text = (
+                f"🧪 <b>[ТЕСТ] Низький заряд Powerwall</b>\n"
+                f"🔋 Поточний заряд: <b>{snap.get('level', '—')}%</b> (поріг ≤ {threshold}%)\n"
+                f"🏠 Споживання будинку: <b>{snap.get('load_kw', '—')} кВт</b>"
+            )
+            sent, err_msg = send_telegram(text)
+            if not sent:
+                return jsonify({"ok": False, "error": err_msg}), 500
+            return jsonify({"ok": True, "message": "Тестове сповіщення Powerwall надіслано"})
 
-    ok, tg_msg = send_telegram(msg_text)
-    if ok:
-        return jsonify({"ok": True, "message": "Тестове сповіщення надіслано в Telegram"})
-    return jsonify({"ok": False, "message": f"Помилка Telegram: {tg_msg}"}), 500
+        if target == "deye":
+            threshold = int(round(float(payload.get("deye_low_bat_pct", vs.get("deye_low_bat_pct", 20)))))
+            deye = get_deye_snapshot()
+            text = (
+                f"🧪 <b>[ТЕСТ] Низький заряд Deye</b>\n"
+                f"🪫 Поточний заряд: <b>{deye.get('soc', '—')}%</b> ({deye.get('bat_v', '—')} В, поріг ≤ {threshold}%)\n"
+                f"⚡ Навантаження Deye: <b>{deye.get('load_w', '—')} Вт</b>"
+            )
+            sent, err_msg = send_telegram(text)
+            if not sent:
+                return jsonify({"ok": False, "error": err_msg}), 500
+            return jsonify({"ok": True, "message": "Тестове сповіщення Deye надіслано"})
+
+        if target == "pw_comm":
+            text = (
+                f"🧪 <b>[ТЕСТ] Втрачено зв'язок з Tesla Powerwall</b>\n"
+                f"🌐 Шлюз ({PW_HOST}) не відповідає на запити"
+            )
+            sent, err_msg = send_telegram(text)
+            if not sent:
+                return jsonify({"ok": False, "error": err_msg}), 500
+            return jsonify({"ok": True, "message": "Тест втрати зв'язку Powerwall надіслано"})
+
+        if target == "deye_comm":
+            deye = get_deye_snapshot()
+            text = (
+                f"🧪 <b>[ТЕСТ] Втрачено зв'язок з інвертором Deye</b>\n"
+                f"🌐 Логер ({DEYE_IP}) не відповідає\n"
+                f"🔋 Останній відомий заряд АКБ Deye: <b>{deye.get('soc', '—')}%</b>"
+            )
+            sent, err_msg = send_telegram(text)
+            if not sent:
+                return jsonify({"ok": False, "error": err_msg}), 500
+            return jsonify({"ok": True, "message": "Тест втрати зв'язку Deye надіслано"})
+
+        return jsonify({"ok": False, "error": "Невідомий тип тестового сповіщення"}), 400
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
 
 
 @app.route("/api/export")
 def api_export():
-    dataset = request.args.get("dataset", "energy")
-    fmt = request.args.get("format", "csv")
-    hours = request.args.get("hours", "24")
-    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M")
+    dataset = request.args.get("dataset", "energy").strip().lower()
+    fmt = request.args.get("format", "csv").strip().lower()
+    now_tag = datetime.now().strftime("%Y-%m-%d_%H-%M")
 
-    if dataset == "telemetry":
-        try:
-            h_int = max(1, min(720, int(hours)))
-        except ValueError:
-            h_int = 24
-        rows = get_telemetry_export_rows(h_int)
-        headers = [
-            "Дата і час",
-            "Powerwall (%)",
-            "Будинок (кВт)",
-            "Мережа (кВт)",
-            "АКБ PW (кВт)",
-            "Фаза L1 (В)",
-            "Фаза L2 (В)",
-            "Фаза L3 (В)",
-            "Deye (%)",
-            "Deye навантаження (кВт)"
-        ]
-        base_name = f"telemetry_{h_int}h_{stamp}"
-    else:
-        daily_rows, monthly_rows = get_all_energy_rows()
-        base_name = f"energy_stats_{stamp}"
+    try:
+        if dataset == "telemetry":
+            hours = int(request.args.get("hours", 24))
+            headers, rows = get_telemetry_export_rows(hours=hours)
+            base_name = f"telemetry_{hours}h_{now_tag}"
+        else:
+            headers, rows = get_energy_export_rows()
+            base_name = f"energy_stats_{now_tag}"
 
-    if fmt == "xlsx":
-        try:
-            import openpyxl
-            wb = openpyxl.Workbook()
-            if dataset == "telemetry":
+        if fmt in ("excel", "xlsx", "xls"):
+            try:
+                import openpyxl
+                wb = openpyxl.Workbook()
                 ws = wb.active
-                ws.title = "Телеметрія"
+                ws.title = "Статистика"
                 ws.append(headers)
                 for r in rows:
-                    ws.append(list(r))
-            else:
-                ws_d = wb.active
-                ws_d.title = "Подобово"
-                ws_d.append(["Дата", "Споживання (кВт·год)"])
-                for d_k, kwh in daily_rows:
-                    ws_d.append([d_k, kwh])
+                    ws.append(r)
+                buf = io.BytesIO()
+                wb.save(buf)
+                buf.seek(0)
+                return Response(
+                    buf.getvalue(),
+                    mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{base_name}.xlsx"'}
+                )
+            except ImportError:
+                def esc(v):
+                    s = "" if v is None else str(v)
+                    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-                ws_m = wb.create_sheet(title="Помісячно")
-                ws_m.append(["Місяць", "Споживання (кВт·год)"])
-                for m_k, kwh in monthly_rows:
-                    ws_m.append([m_k, kwh])
-
-            buf = io.BytesIO()
-            wb.save(buf)
-            buf.seek(0)
-            return Response(
-                buf.getvalue(),
-                mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                headers={"Content-Disposition": f"attachment; filename={base_name}.xlsx"}
-            )
-        except ImportError:
-            # Якщо openpyxl не встановлено — формуємо Excel-сумісний HTML (.xls) без зовнішніх пакетів
-            html_parts = [
-                '<html><head><meta charset="utf-8"></head><body>'
-            ]
-            if dataset == "telemetry":
-                html_parts.append("<table border='1'><tr>" + "".join(f"<th>{h}</th>" for h in headers) + "</tr>")
+                lines = [
+                    '<?xml version="1.0" encoding="UTF-8"?>',
+                    '<?mso-application progid="Excel.Sheet"?>',
+                    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+                    'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">',
+                    '<Worksheet ss:Name="Stats"><Table>'
+                ]
+                lines.append("<Row>" + "".join(
+                    f'<Cell><Data ss:Type="String">{esc(h)}</Data></Cell>' for h in headers
+                ) + "</Row>")
                 for r in rows:
-                    cells = "".join(f"<td>{'' if v is None else str(v).replace('.', ',')}</td>" for v in r)
-                    html_parts.append(f"<tr>{cells}</tr>")
-                html_parts.append("</table>")
-            else:
-                html_parts.append("<h3>Помісячне споживання</h3><table border='1'><tr><th>Місяць</th><th>Споживання (кВт·год)</th></tr>")
-                for m_k, kwh in monthly_rows:
-                    html_parts.append(f"<tr><td>{m_k}</td><td>{str(kwh).replace('.', ',')}</td></tr>")
-                html_parts.append("</table><br><h3>Подобове споживання</h3><table border='1'><tr><th>Дата</th><th>Споживання (кВт·год)</th></tr>")
-                for d_k, kwh in daily_rows:
-                    html_parts.append(f"<tr><td>{d_k}</td><td>{str(kwh).replace('.', ',')}</td></tr>")
-                html_parts.append("</table>")
-            html_parts.append("</body></html>")
-            return Response(
-                "\ufeff" + "".join(html_parts),
-                mimetype="application/vnd.ms-excel; charset=utf-8",
-                headers={"Content-Disposition": f"attachment; filename={base_name}.xls"}
-            )
+                    cells = []
+                    for val in r:
+                        if isinstance(val, (int, float)) and val is not None:
+                            cells.append(f'<Cell><Data ss:Type="Number">{val}</Data></Cell>')
+                        else:
+                            cells.append(f'<Cell><Data ss:Type="String">{esc(val)}</Data></Cell>')
+                    lines.append("<Row>" + "".join(cells) + "</Row>")
+                lines.append("</Table></Worksheet></Workbook>")
+                xml_bytes = "\n".join(lines).encode("utf-8")
+                return Response(
+                    xml_bytes,
+                    mimetype="application/vnd.ms-excel; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{base_name}.xls"'}
+                )
 
-    # CSV (UTF-8 з BOM і роздільником ';' — відкривається в Excel одним кліком із правильними колонками)
-    out = io.StringIO()
-    writer = csv.writer(out, delimiter=";")
-    if dataset == "telemetry":
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=";", lineterminator="\r\n")
         writer.writerow(headers)
         for r in rows:
-            writer.writerow(["" if v is None else str(v).replace(".", ",") for v in r])
-    else:
-        writer.writerow(["Тип періоду", "Період", "Споживання (кВт·год)"])
-        for m_k, kwh in monthly_rows:
-            writer.writerow(["Місяць", m_k, str(kwh).replace(".", ",")])
-        for d_k, kwh in daily_rows:
-            writer.writerow(["Доба", d_k, str(kwh).replace(".", ",")])
+            formatted_row = [
+                str(v).replace(".", ",") if isinstance(v, float) else ("" if v is None else v)
+                for v in r
+            ]
+            writer.writerow(formatted_row)
 
-    csv_bytes = ("\ufeff" + out.getvalue()).encode("utf-8")
-    return Response(
-        csv_bytes,
-        mimetype="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f"attachment; filename={base_name}.csv"}
-    )
+        csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        return Response(
+            csv_bytes,
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{base_name}.csv"'}
+        )
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 if __name__ == "__main__":

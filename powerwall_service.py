@@ -6,17 +6,18 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 import pypowerwall
-from deye_service import get_deye_snapshot
+
+from deye_service import DEYE_IP, get_deye_snapshot
 from history_db import (
-    add_energy_delta,
     append_history_point,
     cleanup_old_history,
     get_energy_summary,
     get_filtered_history,
-    init_history_db
+    init_history_db,
+    record_energy_delta
 )
-from voltage_settings import load_voltage_settings
 from voltage_automation import VoltageAutomation
+from voltage_settings import get_voltage_settings
 
 PW_HOST = os.getenv("PW_HOST", "192.168.91.1")
 PW_PASSWORD = os.getenv("PW_PASSWORD", "")
@@ -27,7 +28,6 @@ POWERWALL_POLL_INTERVAL = float(os.getenv("POWERWALL_POLL_INTERVAL", "5.0"))
 
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "")
 TG_CHAT_ID = os.getenv("TG_CHAT_ID", "")
-
 COMM_LOSS_STREAK_THRESHOLD = int(os.getenv("COMM_LOSS_STREAK_THRESHOLD", "6"))
 
 
@@ -39,26 +39,26 @@ def _create_powerwall_client():
         "gw_pwd": PW_GW_PWD
     }
     if PW_RSA_KEY_PATH and os.path.exists(PW_RSA_KEY_PATH):
-        for param_name in ("rsa_key_path", "key_path"):
-            try:
-                return pypowerwall.Powerwall(**kwargs, **{param_name: PW_RSA_KEY_PATH})
-            except TypeError:
-                continue
+        try:
+            return pypowerwall.Powerwall(**kwargs, rsa_key_path=PW_RSA_KEY_PATH)
+        except TypeError:
+            pass
     return pypowerwall.Powerwall(**kwargs)
 
 
 pw = _create_powerwall_client()
 init_history_db()
 
-pw_worker_started = False
-pw_worker_lock = threading.Lock()
+_pw_worker_started = False
+_pw_worker_lock = threading.Lock()
 
 
 def send_telegram(text):
+    """Надсилає повідомлення у Telegram через стандартний urllib."""
     if not TG_BOT_TOKEN or TG_BOT_TOKEN == "ВАШ_ТОКЕН_БОТА":
-        return False, "Не вказано TG_BOT_TOKEN"
+        return False, "Не вказано TG_BOT_TOKEN у файлі .env"
     if not TG_CHAT_ID or TG_CHAT_ID == "ВАШ_CHAT_ID":
-        return False, "Не вказано TG_CHAT_ID"
+        return False, "Не вказано TG_CHAT_ID у файлі .env"
 
     try:
         url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
@@ -81,27 +81,19 @@ automation = VoltageAutomation(pw, send_telegram)
 
 
 def set_powerwall_reserve(target_reserve):
-    try:
-        target = int(round(float(target_reserve)))
-    except (TypeError, ValueError):
-        return False, "Некоректне значення резерву"
-
-    if target < 0 or target > 100:
-        return False, "Значення резерву має бути в межах від 0 до 100%"
-
-    try:
-        if hasattr(pw, "set_reserve"):
-            pw.set_reserve(target)
-        elif hasattr(pw, "tedapi") and pw.tedapi and hasattr(pw.tedapi, "set_reserve"):
-            pw.tedapi.set_reserve(target)
-        else:
-            return False, "Метод set_reserve недоступний у поточній версії pypowerwall"
-        return True, f"Ліміт резерву встановлено на {target}%"
-    except Exception as e:
-        return False, f"Помилка встановлення резерву: {e}"
+    """Змінює ліміт резерву Powerwall через RSA-ключ / TEDAPI."""
+    target = int(max(0, min(100, round(target_reserve))))
+    if hasattr(pw, "set_reserve"):
+        pw.set_reserve(target)
+        return target
+    if hasattr(pw, "tedapi") and pw.tedapi and hasattr(pw.tedapi, "set_reserve"):
+        pw.tedapi.set_reserve(target)
+        return target
+    raise RuntimeError("Метод set_reserve недоступний у поточній версії pypowerwall")
 
 
 def get_phase_metrics():
+    """Отримує напругу (В), струм (А) та активну потужність (кВт) по фазах L1, L2, L3 з TESYNC (METER_X)."""
     v1, v2, v3 = None, None, None
     i1, i2, i3 = None, None, None
     p1, p2, p3 = None, None, None
@@ -146,6 +138,7 @@ def get_phase_metrics():
 
 
 def voltage_status_class(v):
+    """Підсвічування напруги: норма (207-253 В), відхилення або відсутність."""
     if v is None:
         return ""
     if v < 180:
@@ -155,134 +148,76 @@ def voltage_status_class(v):
     return "status-green"
 
 
-def _format_duration(seconds):
+def _fmt_duration(seconds):
     sec = max(1, int(round(seconds)))
-    if sec < 60:
-        return f"{sec} сек"
-    mins = sec // 60
-    rem_sec = sec % 60
-    if mins < 60:
-        return f"{mins} хв {rem_sec} сек" if rem_sec else f"{mins} хв"
-    hours = mins // 60
-    rem_min = mins % 60
-    return f"{hours} год {rem_min} хв"
+    mins, s = divmod(sec, 60)
+    hrs, m = divmod(mins, 60)
+    if hrs > 0:
+        return f"{hrs} год {m} хв"
+    if mins > 0:
+        return f"{mins} хв {s} сек"
+    return f"{s} сек"
 
 
 def powerwall_worker():
-    cleanup_tick = 0
+    """Фоновий потік опитування Powerwall, автоматизації, запису в SQLite та сповіщень Telegram."""
+    tick = 0
     last_grid_online = None
     offline_streak = 0
     online_streak = 0
+
     pw_low_bat_alerted = False
     deye_low_bat_alerted = False
+
+    pw_comm_lost = False
+    pw_comm_fail_streak = 0
+    pw_comm_ok_streak = 0
+    pw_comm_lost_ts = None
+
+    deye_ever_online = False
+    deye_comm_lost = False
+    deye_comm_fail_streak = 0
+    deye_comm_ok_streak = 0
+    deye_comm_lost_ts = None
+
     last_sample_ts = time.time()
-
-    pw_comm_alerted = False
-    pw_fail_streak = 0
-    pw_ok_streak = 0
-    pw_lost_ts = None
-
-    deye_comm_alerted = False
-    deye_fail_streak = 0
-    deye_ok_streak = 0
-    deye_lost_ts = None
-    deye_seen_online = False
 
     while True:
         started_at = time.monotonic()
         try:
-            level = None
-            reserve = None
-            power_data = {}
-            grid_status = None
-            v1 = v2 = v3 = None
-
-            try:
-                level = pw.level()
-                if level is not None:
-                    reserve = pw.get_reserve()
-                    power_data = pw.power() or {}
-                    grid_status = pw.grid_status()
-                    v1, v2, v3, _, _, _, _, _, _ = get_phase_metrics()
-            except Exception:
-                level = None
-
+            level = pw.level()
+            power_data = pw.power() or {}
+            grid_status = pw.grid_status()
+            curr_reserve = pw.get_reserve()
+            v1, v2, v3, _, _, _, _, _, _ = get_phase_metrics()
             deye_snap = get_deye_snapshot()
-            v_settings = load_voltage_settings()
-
-            # --- 1. Контроль зв'язку з TESLA POWERWALL ---
-            if level is None:
-                pw_fail_streak += 1
-                pw_ok_streak = 0
-                if pw_fail_streak >= COMM_LOSS_STREAK_THRESHOLD and not pw_comm_alerted:
-                    pw_comm_alerted = True
-                    pw_lost_ts = time.time()
-                    send_telegram(
-                        f"⚠️ <b>Втрачено зв'язок із Tesla Powerwall!</b>\n"
-                        f"🌐 Шлюз <code>{PW_HOST}</code> не відповідає."
-                    )
-            else:
-                pw_ok_streak += 1
-                pw_fail_streak = 0
-                if pw_comm_alerted and pw_ok_streak >= 2:
-                    pw_comm_alerted = False
-                    downtime_str = _format_duration(time.time() - pw_lost_ts) if pw_lost_ts else "невідомо"
-                    pw_lost_ts = None
-                    send_telegram(
-                        f"✅ <b>Зв'язок із Tesla Powerwall відновлено!</b>\n"
-                        f"⏱ Час відсутності: <b>{downtime_str}</b>\n"
-                        f"🔋 Заряд батареї: <b>{round(level, 1)}%</b>"
-                    )
-
-            # --- 2. Контроль зв'язку з ІНВЕРТОРОМ DEYE ---
-            deye_is_online = bool(deye_snap.get("online"))
-            if deye_is_online:
-                deye_seen_online = True
-                deye_ok_streak += 1
-                deye_fail_streak = 0
-                if deye_comm_alerted and deye_ok_streak >= 2:
-                    deye_comm_alerted = False
-                    downtime_str = _format_duration(time.time() - deye_lost_ts) if deye_lost_ts else "невідомо"
-                    deye_lost_ts = None
-                    send_telegram(
-                        f"✅ <b>Зв'язок з інвертором Deye відновлено!</b>\n"
-                        f"⏱ Час відсутності: <b>{downtime_str}</b>\n"
-                        f"🔋 Заряд АКБ Deye: <b>{deye_snap.get('soc', '—')}%</b> ({deye_snap.get('bat_v', '—')} В)"
-                    )
-            else:
-                deye_fail_streak += 1
-                deye_ok_streak = 0
-                min_streak = COMM_LOSS_STREAK_THRESHOLD if deye_seen_online else max(COMM_LOSS_STREAK_THRESHOLD, 6)
-                if deye_fail_streak >= min_streak and not deye_comm_alerted:
-                    deye_comm_alerted = True
-                    deye_lost_ts = time.time()
-                    send_telegram(
-                        f"⚠️ <b>Втрачено зв'язок з інвертором Deye!</b>\n"
-                        f"📡 Логер Solarman не відповідає на запити."
-                    )
-
-            # Автоматизація керування за напругою фази L1
-            automation.step(v1, level, reserve, v_settings)
+            vs = get_voltage_settings()
 
             now_float = time.time()
             dt_sec = max(0.0, min(now_float - last_sample_ts, 30.0))
             last_sample_ts = now_float
 
-            # --- Сповіщення про низький заряд DEYE ---
-            deye_low_thresh = float(v_settings.get("deye_low_bat_pct", 20))
-            if deye_is_online:
-                deye_soc_val = float(deye_snap.get("soc_num", 0))
-                if deye_soc_val <= deye_low_thresh and not deye_low_bat_alerted:
-                    deye_low_bat_alerted = True
-                    send_telegram(
-                        f"🪫 <b>Низький заряд Deye: {int(round(deye_soc_val))}%</b> (поріг {int(round(deye_low_thresh))}%)\n"
-                        f"⚡ Напруга АКБ Deye: <b>{deye_snap.get('bat_v', '—')} В</b>\n"
-                        f"🔌 Навантаження Deye: <b>{deye_snap.get('load_w', '—')} Вт</b>"
-                    )
-                elif deye_soc_val >= (deye_low_thresh + 5) and deye_low_bat_alerted:
-                    deye_low_bat_alerted = False
-
             if level is not None:
+                # --- КОНТРОЛЬ ЗВ'ЯЗКУ POWERWALL ---
+                pw_comm_fail_streak = 0
+                if pw_comm_lost:
+                    pw_comm_ok_streak += 1
+                    if pw_comm_ok_streak >= 2:
+                        downtime = _fmt_duration(now_float - (pw_comm_lost_ts or now_float))
+                        pw_comm_lost = False
+                        pw_comm_ok_streak = 0
+                        pw_comm_lost_ts = None
+                        send_telegram(
+                            f"✅ <b>Зв'язок з Tesla Powerwall відновлено!</b>\n"
+                            f"⏱ Час відсутності: <b>{downtime}</b>\n"
+                            f"🔋 Заряд Powerwall: <b>{round(level, 1)}%</b>"
+                        )
+                else:
+                    pw_comm_ok_streak = 0
+
+                # Виклик автоматизації за напругою фази L1
+                automation.step(v1, level, curr_reserve, vs)
+
                 site_w = power_data.get("site", 0) or 0
                 load_w = power_data.get("load", 0) or 0
                 bat_w = power_data.get("battery", 0) or 0
@@ -291,18 +226,16 @@ def powerwall_worker():
                 now_dt = datetime.fromtimestamp(now_float)
                 day_key = now_dt.strftime("%Y-%m-%d")
                 month_key = now_dt.strftime("%Y-%m")
+                record_energy_delta(day_key, month_key, load_kwh_delta)
 
-                # Інкрементальний запис лічильників споживання у SQLite
-                add_energy_delta(day_key, month_key, load_kwh_delta)
-
-                deye_soc_hist = None
-                deye_load_hist = None
-                if deye_is_online:
-                    deye_soc_hist = deye_snap.get("soc_num")
+                deye_soc_val = None
+                deye_load_kw = None
+                if deye_snap.get("online"):
                     try:
-                        deye_load_hist = round(float(deye_snap.get("load_w", 0)) / 1000.0, 2)
+                        deye_soc_val = int(deye_snap.get("soc_num", 0))
+                        deye_load_kw = round(float(deye_snap.get("load_w", 0)) / 1000.0, 2)
                     except (TypeError, ValueError):
-                        deye_load_hist = None
+                        pass
 
                 point = {
                     "ts": int(now_float),
@@ -314,17 +247,17 @@ def powerwall_worker():
                     "v1": v1,
                     "v2": v2,
                     "v3": v3,
-                    "deye_soc": deye_soc_hist,
-                    "deye_load": deye_load_hist
+                    "deye_soc": deye_soc_val,
+                    "deye_load": deye_load_kw
                 }
-
                 append_history_point(point)
 
-                cleanup_tick += 1
-                if cleanup_tick >= 720:
+                tick += 1
+                if tick >= 720:
                     cleanup_old_history()
-                    cleanup_tick = 0
+                    tick = 0
 
+                # --- СПОВІЩЕННЯ ПРО ЗОВНІШНЮ МЕРЕЖУ ---
                 if grid_status is not None:
                     gs_str = str(grid_status).upper()
                     is_online = ("UP" in gs_str) or ("CONNECTED" in gs_str)
@@ -356,19 +289,82 @@ def powerwall_worker():
                         offline_streak = 0
                         online_streak = 0
 
-                # --- Сповіщення про низький заряд POWERWALL ---
-                pw_low_thresh = float(v_settings.get("pw_low_bat_pct", 20))
+                # --- СПОВІЩЕННЯ ПРО НИЗЬКИЙ ЗАРЯД POWERWALL ---
+                pw_low_thresh = float(vs.get("pw_low_bat_pct", 25))
                 if level <= pw_low_thresh and not pw_low_bat_alerted:
                     pw_low_bat_alerted = True
                     send_telegram(
-                        f"🪫 <b>Низький заряд Powerwall: {round(level, 1)}%</b> (поріг {int(round(pw_low_thresh))}%)\n"
+                        f"🪫 <b>Низький заряд Powerwall: {round(level, 1)}%</b> (поріг ≤ {int(pw_low_thresh)}%)\n"
                         f"🏠 Споживання будинку: <b>{round(abs(load_w)/1000, 2)} кВт</b>"
                     )
-                elif level >= (pw_low_thresh + 5) and pw_low_bat_alerted:
+                elif level >= (pw_low_thresh + 5.0) and pw_low_bat_alerted:
                     pw_low_bat_alerted = False
+            else:
+                pw_comm_fail_streak += 1
+                pw_comm_ok_streak = 0
+                if pw_comm_fail_streak >= COMM_LOSS_STREAK_THRESHOLD and not pw_comm_lost:
+                    pw_comm_lost = True
+                    pw_comm_lost_ts = now_float
+                    send_telegram(
+                        f"⚠️ <b>Втрачено зв'язок з Tesla Powerwall!</b>\n"
+                        f"🌐 Шлюз ({PW_HOST}) не відповідає на запити"
+                    )
+
+            # --- КОНТРОЛЬ ЗВ'ЯЗКУ ТА НИЗЬКОГО ЗАРЯДУ DEYE ---
+            if deye_snap.get("online"):
+                deye_ever_online = True
+                deye_comm_fail_streak = 0
+                if deye_comm_lost:
+                    deye_comm_ok_streak += 1
+                    if deye_comm_ok_streak >= 2:
+                        downtime = _fmt_duration(now_float - (deye_comm_lost_ts or now_float))
+                        deye_comm_lost = False
+                        deye_comm_ok_streak = 0
+                        deye_comm_lost_ts = None
+                        send_telegram(
+                            f"✅ <b>Зв'язок з інвертором Deye відновлено!</b>\n"
+                            f"⏱ Час відсутності: <b>{downtime}</b>\n"
+                            f"🔋 Заряд АКБ Deye: <b>{deye_snap.get('soc', '—')}%</b>"
+                        )
+                else:
+                    deye_comm_ok_streak = 0
+
+                try:
+                    deye_soc = float(deye_snap.get("soc_num", 0))
+                    deye_low_thresh = float(vs.get("deye_low_bat_pct", 20))
+                    if deye_soc <= deye_low_thresh and not deye_low_bat_alerted:
+                        deye_low_bat_alerted = True
+                        send_telegram(
+                            f"🪫 <b>Низький заряд Deye: {int(deye_soc)}%</b> "
+                            f"({deye_snap.get('bat_v', '—')} В, поріг ≤ {int(deye_low_thresh)}%)\n"
+                            f"⚡ Навантаження Deye: <b>{deye_snap.get('load_w', '—')} Вт</b>"
+                        )
+                    elif deye_soc >= (deye_low_thresh + 5.0) and deye_low_bat_alerted:
+                        deye_low_bat_alerted = False
+                except (TypeError, ValueError):
+                    pass
+            elif deye_ever_online:
+                deye_comm_fail_streak += 1
+                deye_comm_ok_streak = 0
+                if deye_comm_fail_streak >= COMM_LOSS_STREAK_THRESHOLD and not deye_comm_lost:
+                    deye_comm_lost = True
+                    deye_comm_lost_ts = now_float
+                    send_telegram(
+                        f"⚠️ <b>Втрачено зв'язок з інвертором Deye!</b>\n"
+                        f"🌐 Логер ({DEYE_IP}) не відповідає\n"
+                        f"🔋 Останній відомий заряд АКБ Deye: <b>{deye_snap.get('soc', '—')}%</b>"
+                    )
 
         except Exception:
-            pass
+            pw_comm_fail_streak += 1
+            pw_comm_ok_streak = 0
+            if pw_comm_fail_streak >= COMM_LOSS_STREAK_THRESHOLD and not pw_comm_lost:
+                pw_comm_lost = True
+                pw_comm_lost_ts = time.time()
+                send_telegram(
+                    f"⚠️ <b>Втрачено зв'язок з Tesla Powerwall!</b>\n"
+                    f"🌐 Шлюз ({PW_HOST}) не відповідає на запити"
+                )
 
         elapsed = time.monotonic() - started_at
         sleep_time = max(0.5, POWERWALL_POLL_INTERVAL - elapsed)
@@ -376,13 +372,14 @@ def powerwall_worker():
 
 
 def start_powerwall_worker():
-    global pw_worker_started
-    with pw_worker_lock:
-        if pw_worker_started:
+    """Запускає фоновий потік опитування Powerwall один раз."""
+    global _pw_worker_started
+    with _pw_worker_lock:
+        if _pw_worker_started:
             return
-        t_pw = threading.Thread(target=powerwall_worker, name="PowerwallPoller", daemon=True)
-        t_pw.start()
-        pw_worker_started = True
+        t = threading.Thread(target=powerwall_worker, name="PowerwallPoller", daemon=True)
+        t.start()
+        _pw_worker_started = True
 
 
 def format_kw(watts):
@@ -426,15 +423,13 @@ def get_current_snapshot(range_key="2h"):
     pw_online = level is not None
     level_num = round(level, 1) if pw_online else 0
     level_str = f"{level_num}" if pw_online else "—"
-    reserve_num = int(round(reserve)) if reserve is not None else 0
-    reserve_str = f"{reserve_num}" if reserve is not None else "—"
+    reserve_str = f"{round(reserve)}" if reserve is not None else "—"
 
     return {
         "pw_online": pw_online,
         "level": level_str,
         "level_num": level_num,
         "reserve": reserve_str,
-        "reserve_num": reserve_num,
         "load_kw": format_kw(load_w),
         "bat_kw": format_kw(bat_w),
         "bat_status": bat_status,
@@ -454,10 +449,10 @@ def get_current_snapshot(range_key="2h"):
         "p_l1": f"{p1:.2f}" if p1 is not None else "—",
         "p_l2": f"{p2:.2f}" if p2 is not None else "—",
         "p_l3": f"{p3:.2f}" if p3 is not None else "—",
+        "automation": automation.get_state(),
+        "voltage_settings": get_voltage_settings(),
         "deye": deye_data,
         "energy": energy_data,
-        "automation": automation.get_state(),
-        "voltage_settings": load_voltage_settings(),
         "history": get_filtered_history(range_key),
         "updated_at": datetime.now().strftime("%H:%M:%S")
     }

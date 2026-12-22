@@ -1,8 +1,12 @@
 const initialHistory = window.INITIAL_HISTORY || [];
 let currentRange = '2h';
 let sliderTouched = false;
-let voltageInputsTouched = false;
-let verifiedSettingsPassword = '';
+let settingsPassword = null;
+
+function exportStats(dataset, format) {
+    const url = '/api/export?dataset=' + encodeURIComponent(dataset) + '&format=' + encodeURIComponent(format);
+    window.location.href = url;
+}
 
 const commonOptions = {
     responsive: true,
@@ -32,7 +36,8 @@ const socChart = new Chart(document.getElementById('socChart'), {
                 borderWidth: 1.5,
                 fill: false,
                 pointRadius: 0,
-                tension: 0.2
+                tension: 0.2,
+                spanGaps: true
             },
             {
                 label: 'Deye (%)',
@@ -71,14 +76,6 @@ const powerChart = new Chart(document.getElementById('powerChart'), {
                 borderColor: '#ffffff',
                 borderWidth: 1.5,
                 pointRadius: 0,
-                tension: 0.2
-            },
-            {
-                label: 'Deye навант.',
-                data: initialHistory.map(i => i.deye_load !== undefined ? i.deye_load : null),
-                borderColor: '#ab47bc',
-                borderWidth: 1.5,
-                pointRadius: 0,
                 tension: 0.2,
                 spanGaps: true
             },
@@ -88,7 +85,8 @@ const powerChart = new Chart(document.getElementById('powerChart'), {
                 borderColor: '#ff9800',
                 borderWidth: 1.5,
                 pointRadius: 0,
-                tension: 0.2
+                tension: 0.2,
+                spanGaps: true
             },
             {
                 label: 'Батарея PW',
@@ -96,7 +94,17 @@ const powerChart = new Chart(document.getElementById('powerChart'), {
                 borderColor: '#42a5f5',
                 borderWidth: 1.5,
                 pointRadius: 0,
-                tension: 0.2
+                tension: 0.2,
+                spanGaps: true
+            },
+            {
+                label: 'Deye навант.',
+                data: initialHistory.map(i => i.deye_load !== undefined ? i.deye_load : null),
+                borderColor: '#ab47bc',
+                borderWidth: 1.5,
+                pointRadius: 0,
+                tension: 0.2,
+                spanGaps: true
             }
         ]
     },
@@ -160,292 +168,6 @@ const voltageChart = new Chart(document.getElementById('voltageChart'), {
     }
 });
 
-const settingsModal = document.getElementById('settingsModal');
-const settingsAuthSection = document.getElementById('settingsAuthSection');
-const settingsControlsSection = document.getElementById('settingsControlsSection');
-const settingsPasswordInput = document.getElementById('settingsPasswordInput');
-const authFeedback = document.getElementById('authFeedback');
-
-const reserveSlider = document.getElementById('reserveSlider');
-const reserveSliderLabel = document.getElementById('reserveSliderLabel');
-const reserveFeedback = document.getElementById('reserveFeedback');
-
-const minReservePctInput = document.getElementById('minReservePctInput');
-const maxReservePctInput = document.getElementById('maxReservePctInput');
-const chargeStopVInput = document.getElementById('chargeStopVInput');
-const chargeStartVInput = document.getElementById('chargeStartVInput');
-const offgridEnterVInput = document.getElementById('offgridEnterVInput');
-const offgridExitVInput = document.getElementById('offgridExitVInput');
-const pwLowBatPctInput = document.getElementById('pwLowBatPctInput');
-const deyeLowBatPctInput = document.getElementById('deyeLowBatPctInput');
-const voltageFeedback = document.getElementById('voltageFeedback');
-
-[
-    minReservePctInput,
-    maxReservePctInput,
-    chargeStopVInput,
-    chargeStartVInput,
-    offgridEnterVInput,
-    offgridExitVInput,
-    pwLowBatPctInput,
-    deyeLowBatPctInput
-].forEach((el) => {
-    if (el) {
-        el.addEventListener('input', () => {
-            voltageInputsTouched = true;
-        });
-    }
-});
-
-function populateVoltageInputs(vs) {
-    if (!vs) return;
-    if (minReservePctInput && vs.min_reserve_pct !== undefined) minReservePctInput.value = vs.min_reserve_pct;
-    if (maxReservePctInput && vs.max_reserve_pct !== undefined) maxReservePctInput.value = vs.max_reserve_pct;
-    if (chargeStopVInput && vs.charge_stop_v !== undefined) chargeStopVInput.value = vs.charge_stop_v;
-    if (chargeStartVInput && vs.charge_start_v !== undefined) chargeStartVInput.value = vs.charge_start_v;
-    if (offgridEnterVInput && vs.offgrid_enter_v !== undefined) offgridEnterVInput.value = vs.offgrid_enter_v;
-    if (offgridExitVInput && vs.offgrid_exit_v !== undefined) offgridExitVInput.value = vs.offgrid_exit_v;
-    if (pwLowBatPctInput && vs.pw_low_bat_pct !== undefined) pwLowBatPctInput.value = vs.pw_low_bat_pct;
-    if (deyeLowBatPctInput && vs.deye_low_bat_pct !== undefined) deyeLowBatPctInput.value = vs.deye_low_bat_pct;
-}
-
-function lockSettingsModal() {
-    verifiedSettingsPassword = '';
-    if (settingsControlsSection) settingsControlsSection.classList.add('hidden');
-    if (settingsAuthSection) settingsAuthSection.classList.remove('hidden');
-}
-
-function openSettingsModal() {
-    if (!settingsModal) return;
-    sliderTouched = false;
-    voltageInputsTouched = false;
-    verifiedSettingsPassword = '';
-    if (settingsPasswordInput) settingsPasswordInput.value = '';
-    if (authFeedback) authFeedback.classList.add('hidden');
-    if (reserveFeedback) reserveFeedback.classList.add('hidden');
-    if (voltageFeedback) voltageFeedback.classList.add('hidden');
-    lockSettingsModal();
-
-    settingsModal.classList.remove('hidden');
-    if (settingsPasswordInput) {
-        setTimeout(() => settingsPasswordInput.focus(), 50);
-    }
-}
-
-function closeSettingsModal() {
-    if (!settingsModal) return;
-    sliderTouched = false;
-    voltageInputsTouched = false;
-    verifiedSettingsPassword = '';
-    if (settingsPasswordInput) settingsPasswordInput.value = '';
-    settingsModal.classList.add('hidden');
-}
-
-function handleBackdropClick(event) {
-    if (event.target === settingsModal) {
-        closeSettingsModal();
-    }
-}
-
-document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && settingsModal && !settingsModal.classList.contains('hidden')) {
-        closeSettingsModal();
-    }
-});
-
-async function submitSettingsAuth(event) {
-    event.preventDefault();
-    const pwd = settingsPasswordInput ? settingsPasswordInput.value : '';
-    const btn = document.getElementById('unlockSettingsBtn');
-    if (!pwd) return;
-
-    btn.disabled = true;
-    btn.textContent = '...';
-
-    try {
-        const res = await fetch('/api/auth-settings', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ password: pwd })
-        });
-        const data = await res.json();
-        if (res.ok && data.ok) {
-            verifiedSettingsPassword = pwd;
-            authFeedback.classList.add('hidden');
-            settingsAuthSection.classList.add('hidden');
-            settingsControlsSection.classList.remove('hidden');
-        } else {
-            authFeedback.textContent = data.message || 'Невірний пароль';
-            authFeedback.className = 'reserve-feedback err';
-            settingsPasswordInput.select();
-        }
-    } catch (err) {
-        authFeedback.textContent = 'Помилка мережі: ' + err.message;
-        authFeedback.className = 'reserve-feedback err';
-    } finally {
-        btn.disabled = false;
-        btn.textContent = 'Увійти';
-    }
-}
-
-if (reserveSlider) {
-    reserveSlider.addEventListener('input', () => {
-        sliderTouched = true;
-        reserveSliderLabel.textContent = reserveSlider.value + '%';
-    });
-}
-
-function setReservePreset(val) {
-    if (!reserveSlider) return;
-    sliderTouched = true;
-    reserveSlider.value = val;
-    reserveSliderLabel.textContent = val + '%';
-}
-
-function showFeedback(el, text, isOk) {
-    if (!el) return;
-    el.textContent = text;
-    el.className = 'reserve-feedback ' + (isOk ? 'ok' : 'err');
-    setTimeout(() => {
-        el.classList.add('hidden');
-    }, 5000);
-}
-
-async function applyReserve() {
-    if (!reserveSlider) return;
-    const btn = document.getElementById('applyReserveBtn');
-    const targetVal = Number(reserveSlider.value);
-
-    btn.disabled = true;
-    btn.textContent = '...';
-
-    try {
-        const res = await fetch('/api/reserve', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                reserve: targetVal,
-                password: verifiedSettingsPassword
-            })
-        });
-        const data = await res.json();
-        if (res.status === 401) {
-            lockSettingsModal();
-            authFeedback.textContent = data.message || 'Потрібно повторно ввести пароль';
-            authFeedback.className = 'reserve-feedback err';
-            return;
-        }
-        if (res.ok && data.ok) {
-            sliderTouched = false;
-            showFeedback(reserveFeedback, data.message || 'Резерв оновлено', true);
-            fetchDashboardData();
-        } else {
-            showFeedback(reserveFeedback, data.message || 'Помилка зміни резерву', false);
-        }
-    } catch (err) {
-        showFeedback(reserveFeedback, 'Помилка мережі: ' + err.message, false);
-    } finally {
-        btn.disabled = false;
-        btn.textContent = 'Задати';
-    }
-}
-
-async function saveVoltageSettings(event) {
-    event.preventDefault();
-    const btn = document.getElementById('saveVoltageBtn');
-
-    const settingsPayload = {
-        min_reserve_pct: Number(minReservePctInput.value),
-        max_reserve_pct: Number(maxReservePctInput.value),
-        charge_stop_v: Number(chargeStopVInput.value),
-        charge_start_v: Number(chargeStartVInput.value),
-        offgrid_enter_v: Number(offgridEnterVInput.value),
-        offgrid_exit_v: Number(offgridExitVInput.value),
-        pw_low_bat_pct: Number(pwLowBatPctInput.value),
-        deye_low_bat_pct: Number(deyeLowBatPctInput.value)
-    };
-
-    btn.disabled = true;
-    btn.textContent = '...';
-
-    try {
-        const res = await fetch('/api/voltage-settings', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                password: verifiedSettingsPassword,
-                settings: settingsPayload
-            })
-        });
-        const data = await res.json();
-        if (res.status === 401) {
-            lockSettingsModal();
-            authFeedback.textContent = data.message || 'Потрібно повторно ввести пароль';
-            authFeedback.className = 'reserve-feedback err';
-            return;
-        }
-        if (res.ok && data.ok) {
-            voltageInputsTouched = false;
-            if (data.settings) populateVoltageInputs(data.settings);
-            showFeedback(voltageFeedback, data.message || 'Параметри збережено', true);
-        } else {
-            showFeedback(voltageFeedback, data.message || 'Помилка збереження', false);
-        }
-    } catch (err) {
-        showFeedback(voltageFeedback, 'Помилка мережі: ' + err.message, false);
-    } finally {
-        btn.disabled = false;
-        btn.textContent = 'Зберегти параметри';
-    }
-}
-
-const TEST_ALERT_BUTTONS = {
-    powerwall: { id: 'testPwAlertBtn', label: 'Тест АКБ PW' },
-    deye: { id: 'testDeyeAlertBtn', label: 'Тест АКБ Deye' },
-    pw_comm: { id: 'testPwCommBtn', label: "Тест зв'язку PW" },
-    deye_comm: { id: 'testDeyeCommBtn', label: "Тест зв'язку Deye" }
-};
-
-async function sendTestAlert(target) {
-    const meta = TEST_ALERT_BUTTONS[target];
-    const btn = meta ? document.getElementById(meta.id) : null;
-
-    if (btn) {
-        btn.disabled = true;
-        btn.textContent = '...';
-    }
-
-    try {
-        const res = await fetch('/api/test-alert', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                password: verifiedSettingsPassword,
-                target: target
-            })
-        });
-        const data = await res.json();
-        if (res.status === 401) {
-            lockSettingsModal();
-            authFeedback.textContent = data.message || 'Потрібно повторно ввести пароль';
-            authFeedback.className = 'reserve-feedback err';
-            return;
-        }
-        if (res.ok && data.ok) {
-            showFeedback(voltageFeedback, data.message || 'Тестове сповіщення надіслано', true);
-        } else {
-            showFeedback(voltageFeedback, data.message || 'Помилка відправки', false);
-        }
-    } catch (err) {
-        showFeedback(voltageFeedback, 'Помилка мережі: ' + err.message, false);
-    } finally {
-        if (btn && meta) {
-            btn.disabled = false;
-            btn.textContent = meta.label;
-        }
-    }
-}
-
 function setRange(rangeKey) {
     currentRange = rangeKey;
     document.querySelectorAll('.range-btn').forEach(btn => {
@@ -454,20 +176,256 @@ function setRange(rangeKey) {
     fetchDashboardData();
 }
 
-function updateAutomationBadge(autoState) {
-    const autoBadge = document.getElementById('pwAutoBadge');
-    if (!autoBadge) return;
+function openSettingsModal() {
+    sliderTouched = false;
+    settingsPassword = null;
+    document.getElementById('reserveFeedback').textContent = '';
+    document.getElementById('voltageFeedback').textContent = '';
+    document.getElementById('settingsAuthFeedback').textContent = '';
 
-    if (autoState && autoState.forced_offgrid) {
-        autoBadge.textContent = 'Автоматика: Off-Grid';
-        autoBadge.title = 'Резерв знижено до мінімуму через низьку напругу L1 (робота від батареї)';
-        autoBadge.className = 'auto-badge offgrid';
-    } else if (autoState && autoState.charge_paused) {
-        autoBadge.textContent = 'Автоматика: заряд стоп';
-        autoBadge.title = 'Заряд призупинено (резерв = заряд - 1%) через просідання напруги L1';
-        autoBadge.className = 'auto-badge paused';
-    } else {
-        autoBadge.className = 'auto-badge hidden';
+    const pwdInput = document.getElementById('settingsPwdInput');
+    pwdInput.value = '';
+    document.getElementById('settingsAuthSection').classList.remove('hidden');
+    document.getElementById('settingsControlsSection').classList.add('hidden');
+
+    document.getElementById('settingsModal').classList.remove('hidden');
+    setTimeout(() => pwdInput.focus(), 50);
+}
+
+function closeSettingsModal() {
+    settingsPassword = null;
+    document.getElementById('settingsPwdInput').value = '';
+    document.getElementById('settingsModal').classList.add('hidden');
+}
+
+function handleBackdropClick(event) {
+    if (event.target && event.target.id === 'settingsModal') {
+        closeSettingsModal();
+    }
+}
+
+document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+        const modal = document.getElementById('settingsModal');
+        if (modal && !modal.classList.contains('hidden')) {
+            closeSettingsModal();
+        }
+    }
+});
+
+function populateVoltageInputs(vs) {
+    if (!vs) return;
+    if (vs.min_reserve_pct !== undefined) document.getElementById('minReserveInput').value = vs.min_reserve_pct;
+    if (vs.max_reserve_pct !== undefined) document.getElementById('maxReserveInput').value = vs.max_reserve_pct;
+    if (vs.charge_stop_v !== undefined) document.getElementById('chargeStopVInput').value = vs.charge_stop_v;
+    if (vs.charge_start_v !== undefined) document.getElementById('chargeStartVInput').value = vs.charge_start_v;
+    if (vs.fast_charge_start_v !== undefined) document.getElementById('fastChargeStartVInput').value = vs.fast_charge_start_v;
+    if (vs.fast_charge_stop_v !== undefined) document.getElementById('fastChargeStopVInput').value = vs.fast_charge_stop_v;
+    if (vs.offgrid_enter_v !== undefined) document.getElementById('offgridEnterVInput').value = vs.offgrid_enter_v;
+    if (vs.offgrid_exit_v !== undefined) document.getElementById('offgridExitVInput').value = vs.offgrid_exit_v;
+    if (vs.pw_low_bat_pct !== undefined) document.getElementById('pwLowBatInput').value = vs.pw_low_bat_pct;
+    if (vs.deye_low_bat_pct !== undefined) document.getElementById('deyeLowBatInput').value = vs.deye_low_bat_pct;
+}
+
+async function submitSettingsAuth(event) {
+    event.preventDefault();
+    const pwdInput = document.getElementById('settingsPwdInput');
+    const authBtn = document.getElementById('settingsAuthBtn');
+    const feedback = document.getElementById('settingsAuthFeedback');
+    const pwd = pwdInput.value;
+
+    if (!pwd) {
+        feedback.textContent = 'Введіть пароль';
+        feedback.style.color = '#ef5350';
+        return;
+    }
+
+    authBtn.disabled = true;
+    feedback.textContent = 'Перевірка пароля...';
+    feedback.style.color = '#9e9e9e';
+
+    try {
+        const response = await fetch('/api/settings/auth', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: pwd })
+        });
+        const res = await response.json();
+
+        if (!response.ok || !res.ok) {
+            throw new Error(res.error || 'Невірний пароль');
+        }
+
+        settingsPassword = pwd;
+        if (res.voltage_settings) {
+            populateVoltageInputs(res.voltage_settings);
+        }
+        document.getElementById('settingsAuthSection').classList.add('hidden');
+        document.getElementById('settingsControlsSection').classList.remove('hidden');
+    } catch (err) {
+        feedback.textContent = err.message;
+        feedback.style.color = '#ef5350';
+        pwdInput.select();
+    } finally {
+        authBtn.disabled = false;
+    }
+}
+
+function onReserveSliderInput(val) {
+    sliderTouched = true;
+    document.getElementById('reserveTargetVal').textContent = val + '%';
+}
+
+function setReservePreset(val) {
+    sliderTouched = true;
+    document.getElementById('reserveSlider').value = val;
+    document.getElementById('reserveTargetVal').textContent = val + '%';
+}
+
+async function applyReserve() {
+    const slider = document.getElementById('reserveSlider');
+    const btn = document.getElementById('reserveApplyBtn');
+    const feedback = document.getElementById('reserveFeedback');
+    const targetVal = parseInt(slider.value, 10);
+
+    btn.disabled = true;
+    feedback.textContent = 'Надсилання команди на шлюз...';
+    feedback.style.color = '#9e9e9e';
+
+    try {
+        const response = await fetch('/api/reserve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reserve: targetVal, password: settingsPassword })
+        });
+        const res = await response.json();
+
+        if (response.status === 401) {
+            openSettingsModal();
+            document.getElementById('settingsAuthFeedback').textContent = 'Сесію скинуто, введіть пароль знову';
+            document.getElementById('settingsAuthFeedback').style.color = '#ef5350';
+            return;
+        }
+
+        if (!response.ok || !res.ok) {
+            throw new Error(res.error || 'Не вдалося змінити резерв');
+        }
+
+        sliderTouched = false;
+        document.getElementById('reserveVal').textContent = 'Резерв: ' + res.reserve + '%';
+        document.getElementById('modalCurrentReserve').textContent = res.reserve + '%';
+        feedback.textContent = 'Ліміт резерву успішно встановлено на ' + res.reserve + '%';
+        feedback.style.color = '#4caf50';
+        fetchDashboardData();
+    } catch (err) {
+        feedback.textContent = 'Помилка: ' + err.message;
+        feedback.style.color = '#ef5350';
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function saveVoltageSettings() {
+    const btn = document.getElementById('voltageSaveBtn');
+    const feedback = document.getElementById('voltageFeedback');
+
+    const payload = {
+        password: settingsPassword,
+        min_reserve_pct: document.getElementById('minReserveInput').value,
+        max_reserve_pct: document.getElementById('maxReserveInput').value,
+        charge_stop_v: document.getElementById('chargeStopVInput').value,
+        charge_start_v: document.getElementById('chargeStartVInput').value,
+        fast_charge_start_v: document.getElementById('fastChargeStartVInput').value,
+        fast_charge_stop_v: document.getElementById('fastChargeStopVInput').value,
+        offgrid_enter_v: document.getElementById('offgridEnterVInput').value,
+        offgrid_exit_v: document.getElementById('offgridExitVInput').value,
+        pw_low_bat_pct: document.getElementById('pwLowBatInput').value,
+        deye_low_bat_pct: document.getElementById('deyeLowBatInput').value
+    };
+
+    btn.disabled = true;
+    feedback.textContent = 'Збереження у файл...';
+    feedback.style.color = '#9e9e9e';
+
+    try {
+        const response = await fetch('/api/voltage-settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const res = await response.json();
+
+        if (response.status === 401) {
+            openSettingsModal();
+            document.getElementById('settingsAuthFeedback').textContent = 'Сесію скинуто, введіть пароль знову';
+            document.getElementById('settingsAuthFeedback').style.color = '#ef5350';
+            return;
+        }
+
+        if (!response.ok || !res.ok) {
+            throw new Error(res.error || 'Помилка збереження параметрів');
+        }
+
+        if (res.voltage_settings) {
+            populateVoltageInputs(res.voltage_settings);
+        }
+        feedback.textContent = 'Параметри успішно збережено у файл';
+        feedback.style.color = '#4caf50';
+    } catch (err) {
+        feedback.textContent = 'Помилка: ' + err.message;
+        feedback.style.color = '#ef5350';
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function sendTestAlert(target) {
+    const feedback = document.getElementById('voltageFeedback');
+    const btnMap = {
+        powerwall: 'testPwAlertBtn',
+        deye: 'testDeyeAlertBtn',
+        pw_comm: 'testPwCommBtn',
+        deye_comm: 'testDeyeCommBtn'
+    };
+    const btn = document.getElementById(btnMap[target] || 'testPwAlertBtn');
+    const pwLowVal = document.getElementById('pwLowBatInput').value;
+    const deyeLowVal = document.getElementById('deyeLowBatInput').value;
+
+    btn.disabled = true;
+    feedback.textContent = 'Надсилання тестового сповіщення в Telegram...';
+    feedback.style.color = '#9e9e9e';
+
+    try {
+        const response = await fetch('/api/test-alert', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                password: settingsPassword,
+                target: target,
+                pw_low_bat_pct: pwLowVal,
+                deye_low_bat_pct: deyeLowVal
+            })
+        });
+        const res = await response.json();
+
+        if (response.status === 401) {
+            openSettingsModal();
+            document.getElementById('settingsAuthFeedback').textContent = 'Сесію скинуто, введіть пароль знову';
+            document.getElementById('settingsAuthFeedback').style.color = '#ef5350';
+            return;
+        }
+
+        if (!response.ok || !res.ok) {
+            throw new Error(res.error || 'Не вдалося надіслати повідомлення');
+        }
+
+        feedback.textContent = res.message || 'Тестове повідомлення надіслано';
+        feedback.style.color = '#4caf50';
+    } catch (err) {
+        feedback.textContent = 'Помилка Telegram: ' + err.message;
+        feedback.style.color = '#ef5350';
+    } finally {
+        btn.disabled = false;
     }
 }
 
@@ -491,41 +449,58 @@ async function fetchDashboardData() {
         document.getElementById('mainContent').classList.remove('hidden');
         document.getElementById('liveDot').classList.remove('offline');
 
-        updateAutomationBadge(payload.automation);
-
         const pwBadge = document.getElementById('pwBadge');
         pwBadge.textContent = payload.pw_online ? 'Онлайн' : 'Офлайн';
-        pwBadge.className = 'sys-badge' + (payload.pw_online ? '' : ' offline');
+        pwBadge.className = 'deye-badge' + (payload.pw_online ? '' : ' offline');
+
+        const pwAutoBadge = document.getElementById('pwAutoBadge');
+        if (pwAutoBadge && payload.automation) {
+            if (payload.automation.forced_offgrid) {
+                pwAutoBadge.textContent = 'Автоматика: Off-Grid';
+                pwAutoBadge.className = 'auto-badge offgrid';
+            } else if (payload.automation.charge_paused) {
+                pwAutoBadge.textContent = 'Автоматика: заряд стоп';
+                pwAutoBadge.className = 'auto-badge paused';
+            } else if (payload.automation.fast_charge_active) {
+                pwAutoBadge.textContent = 'Автоматика: швидкий заряд';
+                pwAutoBadge.className = 'auto-badge fast';
+            } else {
+                pwAutoBadge.textContent = '';
+                pwAutoBadge.className = 'auto-badge hidden';
+            }
+        }
 
         document.getElementById('levelVal').textContent = payload.level + '%';
-        document.getElementById('reserveVal').textContent = 'Резерв: ' + payload.reserve + '%';
         document.getElementById('levelBar').style.width = payload.level_num + '%';
-
-        if (!sliderTouched && reserveSlider && payload.reserve !== '—') {
-            reserveSlider.value = payload.reserve_num;
-            reserveSliderLabel.textContent = payload.reserve + '%';
-        }
-
-        if (!voltageInputsTouched && payload.voltage_settings) {
-            populateVoltageInputs(payload.voltage_settings);
-        }
-
+        document.getElementById('loadVal').textContent = payload.load_kw + ' кВт';
         document.getElementById('batVal').textContent = payload.bat_kw + ' кВт';
+
         const batStatusEl = document.getElementById('batStatus');
         batStatusEl.textContent = payload.bat_status;
-        batStatusEl.className = 'sys-box-sub ' + payload.bat_class;
+        batStatusEl.className = 'deye-box-sub ' + payload.bat_class;
 
         document.getElementById('siteVal').textContent = payload.site_kw + ' кВт';
         const siteStatusEl = document.getElementById('siteStatus');
         siteStatusEl.textContent = payload.site_status;
-        siteStatusEl.className = 'sys-box-sub ' + payload.site_class;
+        siteStatusEl.className = 'deye-box-sub ' + payload.site_class;
 
-        document.getElementById('loadVal').textContent = payload.load_kw + ' кВт';
+        document.getElementById('reserveVal').textContent = 'Резерв: ' + payload.reserve + '%';
+        const modalCurrRes = document.getElementById('modalCurrentReserve');
+        if (modalCurrRes) {
+            modalCurrRes.textContent = payload.reserve + '%';
+        }
+        if (!sliderTouched && payload.reserve !== '—') {
+            const resNum = parseInt(payload.reserve, 10);
+            if (!isNaN(resNum)) {
+                document.getElementById('reserveSlider').value = resNum;
+                document.getElementById('reserveTargetVal').textContent = resNum + '%';
+            }
+        }
 
         if (payload.deye) {
             const deyeBadge = document.getElementById('deyeBadge');
             deyeBadge.textContent = payload.deye.online ? 'Онлайн' : 'Офлайн';
-            deyeBadge.className = 'sys-badge' + (payload.deye.online ? '' : ' offline');
+            deyeBadge.className = 'deye-badge' + (payload.deye.online ? '' : ' offline');
 
             document.getElementById('deyeSocVal').textContent = payload.deye.soc + '%';
             document.getElementById('deyeBatVVal').textContent = payload.deye.bat_v + ' В';
@@ -534,7 +509,7 @@ async function fetchDashboardData() {
             document.getElementById('deyeBatWVal').textContent = payload.deye.bat_w + ' Вт';
             const deyeBatStatusEl = document.getElementById('deyeBatStatus');
             deyeBatStatusEl.textContent = payload.deye.bat_status;
-            deyeBatStatusEl.className = 'sys-box-sub ' + payload.deye.bat_class;
+            deyeBatStatusEl.className = 'deye-box-sub ' + payload.deye.bat_class;
 
             document.getElementById('deyeGridVVal').textContent = payload.deye.grid_v + ' В';
             document.getElementById('deyeGridWVal').textContent = payload.deye.grid_w + ' Вт';
@@ -587,9 +562,9 @@ async function fetchDashboardData() {
 
         powerChart.data.labels = labels;
         powerChart.data.datasets[0].data = hist.map(i => i.load);
-        powerChart.data.datasets[1].data = hist.map(i => i.deye_load !== undefined ? i.deye_load : null);
-        powerChart.data.datasets[2].data = hist.map(i => i.site);
-        powerChart.data.datasets[3].data = hist.map(i => i.battery);
+        powerChart.data.datasets[1].data = hist.map(i => i.site);
+        powerChart.data.datasets[2].data = hist.map(i => i.battery);
+        powerChart.data.datasets[3].data = hist.map(i => i.deye_load !== undefined ? i.deye_load : null);
         powerChart.update('none');
 
         voltageChart.data.labels = labels;
