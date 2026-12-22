@@ -3,7 +3,8 @@ import threading
 import time
 from pysolarmanv5 import PySolarmanV5
 
-DEYE_IP = os.getenv("DEYE_IP", "192.168.21.11")
+DEYE_ENABLED = os.getenv("DEYE_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+DEYE_IP = os.getenv("DEYE_IP", "192.168.21.11").strip()
 DEYE_SN = int(os.getenv("DEYE_SN", "1292548576"))
 DEYE_PORT = int(os.getenv("DEYE_PORT", "8899"))
 DEYE_SLAVE_ID = int(os.getenv("DEYE_SLAVE_ID", "1"))
@@ -14,18 +15,19 @@ _worker_started = False
 _worker_lock = threading.Lock()
 
 deye_state = {
+    "enabled": DEYE_ENABLED,
     "online": False,
     "soc": "—",
     "soc_num": 0,
-    "soc_raw": None,
     "bat_v": "—",
     "bat_w": "—",
-    "bat_status": "Очікування даних...",
+    "bat_status": "Вимкнено (DEYE_ENABLED=false)" if not DEYE_ENABLED else "Очікування даних...",
     "bat_class": "",
     "grid_v": "—",
     "grid_w": "—",
     "load_w": "—",
-    "load_w_raw": None
+    "soc_raw": None,
+    "load_raw": None
 }
 
 
@@ -34,7 +36,10 @@ def to_signed(val):
 
 
 def poll_deye():
-    """Безпечно зчитує показники Deye по протоколу Solarman V5 та оновлює кеш."""
+    """Зчитує показники інвертора Deye по протоколу Solarman V5 та оновлює кеш."""
+    if not DEYE_ENABLED:
+        return
+
     modbus = None
     try:
         modbus = PySolarmanV5(
@@ -52,7 +57,7 @@ def poll_deye():
         load_w = regs[28]
         bat_v = round(regs[33] * 0.01, 2)
         bat_soc = regs[34]
-        bat_w = to_signed(regs[40])  # на Deye LP1: '-' заряд, '+' розряд
+        bat_w = to_signed(regs[40])
 
         if bat_w < -20:
             bat_status = "Заряджається"
@@ -64,14 +69,14 @@ def poll_deye():
             bat_status = "Очікування"
             bat_class = ""
 
-        soc_clamped = max(0, min(100, int(bat_soc)))
+        soc_clean = max(0, min(100, int(bat_soc)))
 
         with deye_lock:
             deye_state.update({
+                "enabled": True,
                 "online": True,
-                "soc": f"{bat_soc}",
-                "soc_num": soc_clamped,
-                "soc_raw": soc_clamped,
+                "soc": f"{soc_clean}",
+                "soc_num": soc_clean,
                 "bat_v": f"{bat_v:.2f}",
                 "bat_w": f"{abs(bat_w)}",
                 "bat_status": bat_status,
@@ -79,15 +84,17 @@ def poll_deye():
                 "grid_v": f"{grid_v:.1f}",
                 "grid_w": f"{grid_w}",
                 "load_w": f"{load_w}",
-                "load_w_raw": int(load_w)
+                "soc_raw": soc_clean,
+                "load_raw": int(load_w)
             })
     except Exception:
         with deye_lock:
+            deye_state["enabled"] = True
             deye_state["online"] = False
-            deye_state["soc_raw"] = None
-            deye_state["load_w_raw"] = None
             deye_state["bat_status"] = "Немає зв'язку з логером"
             deye_state["bat_class"] = "status-red"
+            deye_state["soc_raw"] = None
+            deye_state["load_raw"] = None
     finally:
         if modbus:
             try:
@@ -106,11 +113,14 @@ def _deye_worker():
         started_at = time.monotonic()
         poll_deye()
         elapsed = time.monotonic() - started_at
-        time.sleep(max(0.5, DEYE_POLL_INTERVAL - elapsed))
+        sleep_time = max(0.5, DEYE_POLL_INTERVAL - elapsed)
+        time.sleep(sleep_time)
 
 
 def start_deye_worker():
     global _worker_started
+    if not DEYE_ENABLED:
+        return
     with _worker_lock:
         if _worker_started:
             return

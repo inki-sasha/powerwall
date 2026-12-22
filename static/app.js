@@ -582,3 +582,60 @@ async function fetchDashboardData() {
 }
 
 setInterval(fetchDashboardData, 5000);
+
+/* --- ПІДТРИМКА АВТОПРИХОВУВАННЯ DEYE ПРИ DEYE_ENABLED=false --- */
+(function () {
+    function applyDeyeVisibility(enabled) {
+        const deyeBadge = document.getElementById('deyeBadge');
+        if (deyeBadge) {
+            const deyeCard = deyeBadge.closest('.card');
+            if (deyeCard) {
+                deyeCard.classList.toggle('hidden', !enabled);
+            }
+        }
+
+        const testDeyeBatBtn = document.querySelector('[data-alert-type="deye_low_bat"]');
+        const testDeyeCommBtn = document.querySelector('[data-alert-type="deye_comm"]');
+        if (testDeyeBatBtn) testDeyeBatBtn.classList.toggle('hidden', !enabled);
+        if (testDeyeCommBtn) testDeyeCommBtn.classList.toggle('hidden', !enabled);
+
+        const deyeLowInput = document.getElementById('deyeLowBatInput');
+        if (deyeLowInput) {
+            const fieldWrap = deyeLowInput.closest('.voltage-field');
+            if (fieldWrap) fieldWrap.classList.toggle('hidden', !enabled);
+        }
+
+        const h1 = document.querySelector('.topbar h1');
+        if (h1 && !enabled && h1.textContent.includes('Deye')) {
+            h1.textContent = 'Tesla Powerwall';
+            document.title = 'Tesla Powerwall — Моніторинг';
+        }
+
+        if (typeof socChart !== 'undefined' && socChart.data && socChart.data.datasets.length > 1) {
+            socChart.data.datasets[1].hidden = !enabled;
+            socChart.update('none');
+        }
+        if (typeof powerChart !== 'undefined' && powerChart.data && powerChart.data.datasets.length > 3) {
+            powerChart.data.datasets[3].hidden = !enabled;
+            powerChart.update('none');
+        }
+    }
+
+    const origFetch = window.fetch;
+    window.fetch = async function (...args) {
+        const res = await origFetch.apply(this, args);
+        try {
+            const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+            if (url.includes('/api/data')) {
+                const clone = res.clone();
+                clone.json().then(data => {
+                    if (data && data.deye && typeof data.deye.enabled === 'boolean') {
+                        applyDeyeVisibility(data.deye.enabled);
+                    }
+                }).catch(() => {});
+            }
+        } catch (e) {}
+        return res;
+    };
+})();
+setInterval(() => { if (window.__deyeDisabled) document.querySelectorAll(".test-alert-btn").forEach(b => { if (b.textContent.includes("Deye")) b.style.display = "none"; }); }, 500);
