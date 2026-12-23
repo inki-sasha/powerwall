@@ -818,3 +818,129 @@ setInterval(() => { if (window.__deyeDisabled) document.querySelectorAll(".test-
   document.addEventListener("DOMContentLoaded", injectDeyeFields);
   setInterval(injectDeyeFields, 1000);
 })();
+
+/* === DISCHARGE_REPORT_UI === */
+(function() {
+  if (window.__dischargeReportUiV2) return;
+  window.__dischargeReportUiV2 = true;
+
+  function injectField() {
+    if (document.getElementById("dischargeReportMin")) return;
+    const labels = Array.from(document.querySelectorAll("label"));
+    const pwLbl = labels.find(l => l.textContent && l.textContent.includes("Поріг сповіщення про низький заряд Powerwall"));
+    if (!pwLbl) return;
+    const fieldBox = pwLbl.parentElement;
+    const grid = fieldBox && fieldBox.parentElement;
+    if (!grid) return;
+
+    const cell = document.createElement("div");
+    cell.className = fieldBox.className || "voltage-field";
+    cell.innerHTML = `<label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:3px;">Звіт при розряді АКБ, хв (0 = вимк.)</label><input type="number" step="5" min="0" max="720" id="dischargeReportMin" class="num-input" value="30">`;
+    grid.appendChild(cell);
+  }
+
+  const origFetch = window.fetch;
+  window.fetch = async function(url, opts) {
+    const u = typeof url === "string" ? url : (url && url.url) || "";
+    if (u.includes("/api/voltage-settings") && opts && opts.method === "POST" && opts.body) {
+      try {
+        const b = JSON.parse(opts.body);
+        const el = document.getElementById("dischargeReportMin");
+        if (el) b.discharge_report_interval_min = parseInt(el.value || "0", 10);
+        opts = Object.assign({}, opts, { body: JSON.stringify(b) });
+      } catch (e) {}
+    }
+    const r = await origFetch.apply(this, [url, opts]);
+    if (u.includes("/api/data") || u.includes("/api/settings/auth")) {
+      r.clone().json().then(d => {
+        if (d && d.voltage_settings) {
+          injectField();
+          const el = document.getElementById("dischargeReportMin");
+          if (el && d.voltage_settings.discharge_report_interval_min != null && document.activeElement !== el) {
+            el.value = d.voltage_settings.discharge_report_interval_min;
+          }
+        }
+      }).catch(() => {});
+    }
+    return r;
+  };
+
+  document.addEventListener("DOMContentLoaded", injectField);
+  setInterval(injectField, 800);
+})();
+
+/* === SETTINGS_3COL_LAYOUT === */
+(function() {
+  if (window.__settings3ColInit) return;
+  window.__settings3ColInit = true;
+
+  function arrangeSettings3Col() {
+    const modal = document.querySelector(".modal-dialog.modal-wide") || document.querySelector(".modal-dialog");
+    if (!modal) return;
+    modal.style.maxWidth = "980px";
+    modal.style.width = "95vw";
+
+    const dividers = Array.from(modal.querySelectorAll(".settings-divider, h3, h4, div")).filter(
+      el => el.children.length === 0 && el.textContent && el.textContent.trim().toUpperCase() === "СПОВІЩЕННЯ TELEGRAM"
+    );
+    const tgDiv = dividers[0];
+    if (!tgDiv || document.getElementById("settingsRightCol")) return;
+
+    const container = tgDiv.parentElement;
+    if (!container) return;
+
+    const autoDiv = Array.from(container.children).find(
+      el => el.textContent && el.textContent.toUpperCase().includes("ПАРАМЕТРИ АВТОМАТИЗАЦІЇ")
+    );
+    if (!autoDiv) return;
+
+    // Збираємо всі елементи від "ПАРАМЕТРИ АВТОМАТИЗАЦІЇ" до "СПОВІЩЕННЯ TELEGRAM" у ліву частину (2 колонки)
+    const leftNodes = [];
+    let cur = autoDiv;
+    while (cur && cur !== tgDiv) {
+      leftNodes.push(cur);
+      cur = cur.nextElementSibling;
+    }
+
+    // Збираємо всі елементи від "СПОВІЩЕННЯ TELEGRAM" до кнопки "Зберегти параметри" у праву (3-тю) колонку
+    const rightNodes = [];
+    cur = tgDiv;
+    while (cur) {
+      if (cur.querySelector && cur.querySelector("#saveVoltageSettingsBtn, .save-btn") || (cur.id === "saveVoltageSettingsBtn")) {
+        break;
+      }
+      rightNodes.push(cur);
+      cur = cur.nextElementSibling;
+    }
+
+    if (!leftNodes.length || !rightNodes.length) return;
+
+    const wrapper = document.createElement("div");
+    wrapper.id = "settings3ColGrid";
+    wrapper.style.cssText = "display:grid;grid-template-columns:2fr 1fr;gap:18px;align-items:start;margin-top:8px;";
+
+    const leftCol = document.createElement("div");
+    leftCol.id = "settingsLeftCol";
+
+    const rightCol = document.createElement("div");
+    rightCol.id = "settingsRightCol";
+    rightCol.style.cssText = "border-left:1px solid rgba(255,255,255,0.1);padding-left:16px;";
+
+    container.insertBefore(wrapper, leftNodes[0]);
+    leftNodes.forEach(n => leftCol.appendChild(n));
+    rightNodes.forEach(n => rightCol.appendChild(n));
+
+    // У правій колонці поля ставимо одне під одним для охайної 3-ї колонки
+    rightCol.querySelectorAll(".voltage-grid").forEach(g => {
+      g.style.display = "grid";
+      g.style.gridTemplateColumns = "1fr";
+      g.style.gap = "8px";
+    });
+
+    wrapper.appendChild(leftCol);
+    wrapper.appendChild(rightCol);
+  }
+
+  document.addEventListener("DOMContentLoaded", arrangeSettings3Col);
+  setInterval(arrangeSettings3Col, 500);
+})();

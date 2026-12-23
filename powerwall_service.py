@@ -184,6 +184,7 @@ def powerwall_worker():
     deye_comm_lost_ts = None
 
     last_sample_ts = time.time()
+    last_discharge_report_ts = 0.0
 
     while True:
         started_at = time.monotonic()
@@ -358,6 +359,29 @@ def powerwall_worker():
                         f"🌐 Логер ({DEYE_IP}) не відповідає\n"
                         f"🔋 Останній відомий заряд АКБ Deye: <b>{deye_snap.get('soc', '—')}%</b>"
                     )
+
+                # --- ПЕРІОДИЧНИЙ ЗВІТ ПРИ РОЗРЯДІ АКБ ---
+            rep_min = int(vs.get("discharge_report_interval_min", 30) or 0)
+            if rep_min > 0:
+                pw_discharging = (level is not None) and ((power_data.get("battery", 0) or 0) > 50)
+                deye_discharging = bool(deye_snap.get("online")) and ((deye_snap.get("battery_w", 0) or 0) > 50)
+                if pw_discharging or deye_discharging:
+                    if last_discharge_report_ts == 0.0:
+                        last_discharge_report_ts = now_float
+                    elif (now_float - last_discharge_report_ts) >= (rep_min * 60):
+                        last_discharge_report_ts = now_float
+                        lines = ["🔋 <b>Звіт про розряд батареї</b>"]
+                        if level is not None:
+                            pw_kw = round((power_data.get("battery", 0) or 0) / 1000.0, 2)
+                            lines.append(f"• Powerwall: <b>{round(level, 1)}%</b> ({pw_kw:+.2f} кВт)")
+                        if deye_snap.get("online"):
+                            d_soc = deye_snap.get("soc_num", deye_snap.get("soc", "—"))
+                            d_v = deye_snap.get("battery_v", "—")
+                            d_kw = round((deye_snap.get("battery_w", 0) or 0) / 1000.0, 2)
+                            lines.append(f"• Deye: <b>{d_soc}%</b> ({d_v} В, {d_kw:+.2f} кВт)")
+                        send_telegram("\n".join(lines))
+                else:
+                    last_discharge_report_ts = 0.0
 
         except Exception:
             pw_comm_fail_streak += 1
