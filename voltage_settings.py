@@ -1,88 +1,129 @@
 import json
 import os
+import tempfile
 import threading
+from typing import Dict, Any
 
-SETTINGS_FILE = os.getenv("VOLTAGE_SETTINGS_FILE", "/home/sasha/powerwall/voltage_settings.json")
-_settings_lock = threading.Lock()
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SETTINGS_FILE = os.path.join(BASE_DIR, "voltage_settings.json")
+_lock = threading.Lock()
 
-DEFAULT_VOLTAGE_SETTINGS = {
+
+def _default_pw_low_bat() -> int:
+    try:
+        return int(float(os.getenv("LOW_BATTERY_THRESHOLD", "25")))
+    except Exception:
+        return 25
+
+
+DEFAULTS: Dict[str, Any] = {
     "charge_stop_v": 185.0,
     "charge_start_v": 195.0,
-    "fast_charge_start_v": 215.0,
-    "fast_charge_stop_v": 205.0,
     "offgrid_enter_v": 170.0,
     "offgrid_exit_v": 180.0,
+    "fast_charge_start_v": 215.0,
+    "fast_charge_stop_v": 205.0,
     "min_reserve_pct": 20,
-    "max_reserve_pct": 98,
-    "pw_low_bat_pct": int(float(os.getenv("LOW_BATTERY_THRESHOLD", "25"))),
-    "deye_low_bat_pct": 20
+    "max_reserve_pct": 95,
+    "pw_low_bat_pct": _default_pw_low_bat(),
+    "deye_low_bat_pct": 20,
+    "deye_high_v": 210.0,
+    "deye_low_v": 195.0,
+    "deye_max_charge_a": 40,
+    "deye_min_charge_a": 10,
 }
 
 
-def get_voltage_settings():
-    """Повертає актуальні налаштування порогів напруги, лімітів резерву та сповіщень з файлу."""
-    with _settings_lock:
-        result = dict(DEFAULT_VOLTAGE_SETTINGS)
-        if os.path.exists(SETTINGS_FILE):
+def _sanitize(raw: Dict[str, Any]) -> Dict[str, Any]:
+    res = dict(DEFAULTS)
+    if not isinstance(raw, dict):
+        return res
+
+    float_keys = (
+        "charge_stop_v",
+        "charge_start_v",
+        "offgrid_enter_v",
+        "offgrid_exit_v",
+        "fast_charge_start_v",
+        "fast_charge_stop_v",
+        "deye_high_v",
+        "deye_low_v",
+    )
+    for k in float_keys:
+        if k in raw and raw[k] is not None:
             try:
-                with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    for key in DEFAULT_VOLTAGE_SETTINGS:
-                        if key in data and data[key] is not None:
-                            if key in ("min_reserve_pct", "max_reserve_pct", "pw_low_bat_pct", "deye_low_bat_pct"):
-                                result[key] = int(round(float(data[key])))
-                            else:
-                                result[key] = round(float(data[key]), 1)
-            except Exception:
+                val = float(raw[k])
+                if 100.0 <= val <= 270.0:
+                    res[k] = round(val, 1)
+            except (ValueError, TypeError):
                 pass
-        return result
+
+    int_pct_keys = ("min_reserve_pct", "max_reserve_pct", "pw_low_bat_pct", "deye_low_bat_pct")
+    for k in int_pct_keys:
+        if k in raw and raw[k] is not None:
+            try:
+                val = int(round(float(raw[k])))
+                if 0 <= val <= 100:
+                    res[k] = val
+            except (ValueError, TypeError):
+                pass
+
+    if res["min_reserve_pct"] > res["max_reserve_pct"]:
+        res["min_reserve_pct"] = res["max_reserve_pct"]
+
+    for k in ("deye_max_charge_a", "deye_min_charge_a"):
+        if k in raw and raw[k] is not None:
+            try:
+                val = int(round(float(raw[k])))
+                if 0 <= val <= 185:
+                    res[k] = val
+            except (ValueError, TypeError):
+                pass
+
+    if res["deye_min_charge_a"] > res["deye_max_charge_a"]:
+        res["deye_min_charge_a"] = res["deye_max_charge_a"]
+
+    return res
+
+
+def get_voltage_settings() -> Dict[str, Any]:
+    with _lock:
+        if not os.path.exists(SETTINGS_FILE):
+            return dict(DEFAULTS)
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return _sanitize(data)
+        except Exception:
+            return dict(DEFAULTS)
 
 
 load_voltage_settings = get_voltage_settings
 
 
-def save_voltage_settings(new_values):
-    """Перевіряє та зберігає налаштування у файл JSON атомарно."""
-    current = get_voltage_settings()
-
-    float_fields = (
-        "charge_stop_v",
-        "charge_start_v",
-        "fast_charge_start_v",
-        "fast_charge_stop_v",
-        "offgrid_enter_v",
-        "offgrid_exit_v"
-    )
-    for key in float_fields:
-        if key in new_values and new_values[key] != "" and new_values[key] is not None:
+def save_voltage_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
+    with _lock:
+        current = {}
+        if os.path.exists(SETTINGS_FILE):
             try:
-                val = float(str(new_values[key]).replace(",", "."))
-            except (TypeError, ValueError):
-                raise ValueError(f"Некоректне значення напруги для {key}")
-            if val < 100.0 or val > 270.0:
-                raise ValueError(f"Значення {key} має бути в межах 100–270 В")
-            current[key] = round(val, 1)
+                with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                    current = json.load(f)
+            except Exception:
+                current = {}
+        merged = dict(current)
+        if isinstance(payload, dict):
+            merged.update(payload)
+        clean = _sanitize(merged)
 
-    int_fields = ("min_reserve_pct", "max_reserve_pct", "pw_low_bat_pct", "deye_low_bat_pct")
-    for key in int_fields:
-        if key in new_values and new_values[key] != "" and new_values[key] is not None:
-            try:
-                val = int(round(float(str(new_values[key]).replace(",", "."))))
-            except (TypeError, ValueError):
-                raise ValueError(f"Некоректне значення відсотка для {key}")
-            if val < 0 or val > 100:
-                raise ValueError(f"Значення {key} має бути в межах 0–100%")
-            current[key] = val
-
-    if current["min_reserve_pct"] >= current["max_reserve_pct"]:
-        raise ValueError("Мінімальний рівень заряду має бути меншим за максимальний")
-
-    with _settings_lock:
-        os.makedirs(os.path.dirname(os.path.abspath(SETTINGS_FILE)), exist_ok=True)
-        tmp_file = SETTINGS_FILE + ".tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(current, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_file, SETTINGS_FILE)
-
-    return current
+        fd, tmp_path = tempfile.mkstemp(dir=BASE_DIR, prefix=".vset_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                json.dump(clean, tf, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, SETTINGS_FILE)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        return clean

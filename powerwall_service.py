@@ -1,3 +1,4 @@
+from deye_service import get_deye_data, set_deye_grid_charge_current
 import json
 import os
 import threading
@@ -17,6 +18,7 @@ from history_db import (
     record_energy_delta
 )
 from voltage_automation import VoltageAutomation
+from deye_automation import DeyeAutomation
 from voltage_settings import get_voltage_settings
 
 PW_HOST = os.getenv("PW_HOST", "192.168.91.1")
@@ -78,6 +80,7 @@ def send_telegram(text):
 
 
 automation = VoltageAutomation(pw, send_telegram)
+deye_automation = DeyeAutomation(set_charge_fn=set_deye_grid_charge_current, notify_fn=send_telegram)
 
 
 def set_powerwall_reserve(target_reserve):
@@ -217,6 +220,7 @@ def powerwall_worker():
 
                 # Виклик автоматизації за напругою фази L1
                 automation.step(v1, level, curr_reserve, vs)
+                deye_automation.step(get_deye_data(), vs)
 
                 site_w = power_data.get("site", 0) or 0
                 load_w = power_data.get("load", 0) or 0

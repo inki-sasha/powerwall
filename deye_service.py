@@ -1,129 +1,86 @@
 import os
-import threading
 import time
+import threading
+from dotenv import load_dotenv
 from pysolarmanv5 import PySolarmanV5
+
+load_dotenv()
 
 DEYE_ENABLED = os.getenv("DEYE_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 DEYE_IP = os.getenv("DEYE_IP", "192.168.21.11").strip()
-DEYE_SN = int(os.getenv("DEYE_SN", "1292548576"))
-DEYE_PORT = int(os.getenv("DEYE_PORT", "8899"))
+DEYE_SERIAL = int(os.getenv("DEYE_SERIAL", "1292548576"))
 DEYE_SLAVE_ID = int(os.getenv("DEYE_SLAVE_ID", "1"))
-DEYE_POLL_INTERVAL = float(os.getenv("DEYE_POLL_INTERVAL", "5.0"))
+DEYE_PORT = int(os.getenv("DEYE_PORT", "8899"))
+DEYE_CHARGE_REG = int(os.getenv("DEYE_CHARGE_REG", "230"))
 
-deye_lock = threading.Lock()
+_io_lock = threading.Lock()
+_state_lock = threading.Lock()
 _worker_started = False
-_worker_lock = threading.Lock()
 
-deye_state = {
-    "enabled": DEYE_ENABLED,
-    "online": False,
-    "soc": "—",
-    "soc_num": 0,
-    "bat_v": "—",
-    "bat_w": "—",
-    "bat_status": "Вимкнено (DEYE_ENABLED=false)" if not DEYE_ENABLED else "Очікування даних...",
-    "bat_class": "",
-    "grid_v": "—",
-    "grid_w": "—",
-    "load_w": "—",
-    "soc_raw": None,
-    "load_raw": None
+_deye_state = {
+    "online": False, "soc": None, "battery_v": None, "battery_a": None,
+    "battery_w": None, "grid_v": None, "grid_w": None, "load_w": None,
+    "grid_charge_limit_a": None, "last_ok_ts": 0.0, "error": None,
 }
 
+def _to_signed16(val):
+    return None if val is None else (val - 65536 if val >= 32768 else val)
 
-def to_signed(val):
-    return val - 65536 if val > 32767 else val
-
-
-def poll_deye():
-    """Зчитує показники інвертора Deye по протоколу Solarman V5 та оновлює кеш."""
-    if not DEYE_ENABLED:
-        return
-
-    modbus = None
+def _read_registers_once():
+    modbus = PySolarmanV5(DEYE_IP, DEYE_SERIAL, port=DEYE_PORT, mb_slave_id=DEYE_SLAVE_ID, verbose=False, socket_timeout=4)
     try:
-        modbus = PySolarmanV5(
-            DEYE_IP,
-            DEYE_SN,
-            port=DEYE_PORT,
-            mb_slave_id=DEYE_SLAVE_ID,
-            socket_timeout=4,
-            verbose=False
-        )
-        regs = modbus.read_holding_registers(register_addr=150, quantity=42)
-
-        grid_v = round(regs[0] * 0.1, 1)
-        grid_w = to_signed(regs[19])
-        load_w = regs[28]
-        bat_v = round(regs[33] * 0.01, 2)
-        bat_soc = regs[34]
-        bat_w = to_signed(regs[40])
-
-        if bat_w < -20:
-            bat_status = "Заряджається"
-            bat_class = "status-blue"
-        elif bat_w > 20:
-            bat_status = "Розряджається"
-            bat_class = "status-orange"
-        else:
-            bat_status = "Очікування"
-            bat_class = ""
-
-        soc_clean = max(0, min(100, int(bat_soc)))
-
-        with deye_lock:
-            deye_state.update({
-                "enabled": True,
-                "online": True,
-                "soc": f"{soc_clean}",
-                "soc_num": soc_clean,
-                "bat_v": f"{bat_v:.2f}",
-                "bat_w": f"{abs(bat_w)}",
-                "bat_status": bat_status,
-                "bat_class": bat_class,
-                "grid_v": f"{grid_v:.1f}",
-                "grid_w": f"{grid_w}",
-                "load_w": f"{load_w}",
-                "soc_raw": soc_clean,
-                "load_raw": int(load_w)
-            })
-    except Exception:
-        with deye_lock:
-            deye_state["enabled"] = True
-            deye_state["online"] = False
-            deye_state["bat_status"] = "Немає зв'язку з логером"
-            deye_state["bat_class"] = "status-red"
-            deye_state["soc_raw"] = None
-            deye_state["load_raw"] = None
+        regs = modbus.read_holding_registers(register_addr=150, quantity=46)
+        cfg = modbus.read_holding_registers(register_addr=DEYE_CHARGE_REG, quantity=1)
+        if not regs or len(regs) < 46:
+            return None
+        return {
+            "online": True, "soc": float(regs[34]), "soc_num": int(regs[34]), "battery_soc": float(regs[34]), "level": float(regs[34]), "battery_v": round(regs[33] * 0.01, 2), "bat_v": round(regs[33] * 0.01, 2),
+            "battery_a": round(_to_signed16(regs[41]) * 0.01, 2), "bat_a": round(_to_signed16(regs[41]) * 0.01, 2), "battery_w": _to_signed16(regs[40]), "bat_w": _to_signed16(regs[40]),
+            "grid_v": round(regs[0] * 0.1, 1), "grid_w": _to_signed16(regs[19]),
+            "load_w": _to_signed16(regs[28]), "grid_charge_limit_a": int(cfg[0]) if cfg else None,
+            "last_ok_ts": time.time(), "error": None,
+        }
     finally:
-        if modbus:
-            try:
-                modbus.disconnect()
-            except Exception:
-                pass
+        try: modbus.disconnect()
+        except Exception: pass
 
+def set_deye_grid_charge_current(amps: int) -> bool:
+    if not DEYE_ENABLED: return False
+    target_a = max(0, min(185, int(amps)))
+    with _io_lock:
+        modbus = PySolarmanV5(DEYE_IP, DEYE_SERIAL, port=DEYE_PORT, mb_slave_id=DEYE_SLAVE_ID, verbose=False, socket_timeout=5)
+        try:
+            modbus.write_multiple_holding_registers(register_addr=DEYE_CHARGE_REG, values=[target_a])
+            with _state_lock: _deye_state["grid_charge_limit_a"] = target_a
+            return True
+        except Exception as e:
+            print(f"[DEYE] Write error: {e}", flush=True)
+            return False
+        finally:
+            try: modbus.disconnect()
+            except Exception: pass
 
-def get_deye_snapshot():
-    with deye_lock:
-        return dict(deye_state)
-
-
-def _deye_worker():
+def _deye_poll_loop():
     while True:
-        started_at = time.monotonic()
-        poll_deye()
-        elapsed = time.monotonic() - started_at
-        sleep_time = max(0.5, DEYE_POLL_INTERVAL - elapsed)
-        time.sleep(sleep_time)
-
+        if DEYE_ENABLED:
+            try:
+                with _io_lock: data = _read_registers_once()
+                if data:
+                    with _state_lock: _deye_state.update(data)
+            except Exception as e:
+                print(f"[DEYE] Poll error: {e}", flush=True)
+                with _state_lock:
+                    if time.time() - _deye_state.get("last_ok_ts", 0) > 20: _deye_state["online"] = False
+                    _deye_state["error"] = str(e)
+        time.sleep(5)
 
 def start_deye_worker():
     global _worker_started
-    if not DEYE_ENABLED:
-        return
-    with _worker_lock:
-        if _worker_started:
-            return
-        t = threading.Thread(target=_deye_worker, name="DeyePoller", daemon=True)
-        t.start()
+    if not _worker_started and DEYE_ENABLED:
         _worker_started = True
+        threading.Thread(target=_deye_poll_loop, daemon=True, name="deye-poller").start()
+
+def get_deye_snapshot() -> dict:
+    with _state_lock: return dict(_deye_state)
+
+get_deye_data = get_deye_snapshot

@@ -639,3 +639,182 @@ setInterval(fetchDashboardData, 5000);
     };
 })();
 setInterval(() => { if (window.__deyeDisabled) document.querySelectorAll(".test-alert-btn").forEach(b => { if (b.textContent.includes("Deye")) b.style.display = "none"; }); }, 500);
+(function() {
+  const DEYE_FIELDS = [
+    { id: 'deye_high_v', label: 'Deye: напруга високого струму заряду (В)', step: '0.5', min: 150, max: 260, def: 210.0 },
+    { id: 'deye_low_v', label: 'Deye: напруга зниженого струму заряду (В)', step: '0.5', min: 140, max: 250, def: 195.0 },
+    { id: 'deye_max_charge_a', label: 'Deye: високий струм заряду (А)', step: '1', min: 0, max: 190, def: 40 },
+    { id: 'deye_min_charge_a', label: 'Deye: низький струм заряду (А)', step: '1', min: 0, max: 190, def: 10 }
+  ];
+
+  function injectDeyeSettingsUI() {
+    const grid = document.querySelector('.voltage-grid');
+    if (!grid || document.getElementById('deye_high_v')) return;
+
+    DEYE_FIELDS.forEach(f => {
+      const wrap = document.createElement('div');
+      wrap.className = 'voltage-field deye-only-field';
+      wrap.innerHTML = `<label for="${f.id}">${f.label}</label>` +
+        `<input class="num-input" type="number" id="${f.id}" step="${f.step}" min="${f.min}" max="${f.max}" value="${f.def}">`;
+      grid.appendChild(wrap);
+    });
+
+    if (window.__deyeDisabled) {
+      document.querySelectorAll('.deye-only-field').forEach(el => {
+        el.style.display = 'none';
+      });
+    }
+  }
+
+  function syncDeyeFields(cfg) {
+    if (!cfg) return;
+    DEYE_FIELDS.forEach(f => {
+      const inp = document.getElementById(f.id);
+      if (inp && document.activeElement !== inp && cfg[f.id] !== undefined) {
+        inp.value = cfg[f.id];
+      }
+    });
+  }
+
+  function ensureDeyeBadge() {
+    const cards = document.querySelectorAll('.card');
+    let deyeCard = null;
+    cards.forEach(c => {
+      const lbl = c.querySelector('.deye-header .label');
+      if (lbl && lbl.textContent.toLowerCase().includes('deye')) {
+        deyeCard = c;
+      }
+    });
+    if (!deyeCard) return null;
+    const badgeGroup = deyeCard.querySelector('.badge-group');
+    if (!badgeGroup) return null;
+
+    let badge = document.getElementById('deye-charge-limit-badge');
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.id = 'deye-charge-limit-badge';
+      badge.className = 'deye-badge';
+      badge.style.display = 'none';
+      badgeGroup.insertBefore(badge, badgeGroup.firstChild);
+    }
+    return badge;
+  }
+
+  function updateDeyeLimitBadge(data) {
+    const badge = ensureDeyeBadge();
+    if (!badge || !data || !data.deye) return;
+    const d = data.deye;
+    const lim = d.grid_charge_limit_a;
+    if (lim !== undefined && lim !== null && d.online) {
+      const vBat = Number(d.bat_v || 52.0);
+      const kw = ((Number(lim) * vBat) / 1000).toFixed(2);
+      badge.textContent = `Ліміт: ${lim} А (~${kw} кВт)`;
+      badge.style.display = 'inline-block';
+      const auto = d.automation || {};
+      if (auto.reduced) {
+        badge.className = 'auto-badge paused';
+      } else {
+        badge.className = 'deye-badge';
+      }
+    } else {
+      badge.style.display = 'none';
+    }
+  }
+
+  const origFetch = window.fetch;
+  window.fetch = async function(resource, init) {
+    const url = typeof resource === 'string' ? resource : (resource && resource.url) || '';
+    if (url.includes('/api/voltage-settings') && init && init.method === 'POST' && init.body) {
+      try {
+        const bodyObj = JSON.parse(init.body);
+        DEYE_FIELDS.forEach(f => {
+          const inp = document.getElementById(f.id);
+          if (inp && inp.value !== '') {
+            bodyObj[f.id] = Number(inp.value);
+          }
+        });
+        init = Object.assign({}, init, { body: JSON.stringify(bodyObj) });
+      } catch (e) {}
+    }
+
+    const res = await origFetch.apply(this, arguments);
+
+    if (url.includes('/api/data') || url.includes('/api/voltage-settings') || url.includes('/api/settings/auth')) {
+      try {
+        const clone = res.clone();
+        const json = await clone.json();
+        injectDeyeSettingsUI();
+        const cfg = json.voltage_settings || json.settings || (json.data && json.data.voltage_settings);
+        if (cfg) syncDeyeFields(cfg);
+        if (json.deye !== undefined) {
+          window.__deyeDisabled = json.deye_enabled === false;
+          updateDeyeLimitBadge(json);
+        }
+      } catch (e) {}
+    }
+    return res;
+  };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    injectDeyeSettingsUI();
+    ensureDeyeBadge();
+  });
+})();
+
+/* === DEYE_AUTO_CHARGE_UI_FINAL === */
+(function() {
+  if (window.__deyeAutoUiFinal) return;
+  window.__deyeAutoUiFinal = true;
+
+  function injectDeyeFields() {
+    if (window.__deyeDisabled || document.getElementById("deyeAutoSection")) return;
+    const ref = document.getElementById("pwLowBatPct") || document.querySelector("[name='pw_low_bat_pct']");
+    if (!ref) return;
+    const row = ref.closest(".voltage-grid") || ref.parentElement?.parentElement;
+    if (!row || !row.parentElement) return;
+    const div = document.createElement("div");
+    div.id = "deyeAutoSection";
+    div.innerHTML = `<div class="settings-divider" style="margin:10px 0 6px;font-size:11px;letter-spacing:.06em;color:#9ca3af;text-transform:uppercase;">Автоматика струму заряду Deye</div>
+      <div class="voltage-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+        <div class="voltage-field"><label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:3px;">Напруга високого струму Deye (В)</label><input type="number" step="0.5" id="deyeHighV" class="num-input" value="210"></div>
+        <div class="voltage-field"><label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:3px;">Напруга зниженого струму Deye (В)</label><input type="number" step="0.5" id="deyeLowV" class="num-input" value="195"></div>
+        <div class="voltage-field"><label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:3px;">Високий струм заряду Deye (А)</label><input type="number" step="1" min="0" max="185" id="deyeMaxChargeA" class="num-input" value="40"></div>
+        <div class="voltage-field"><label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:3px;">Знижений струм заряду Deye (А)</label><input type="number" step="1" min="0" max="185" id="deyeMinChargeA" class="num-input" value="10"></div>
+      </div>`;
+    row.parentElement.insertBefore(div, row);
+  }
+
+  const origFetch = window.fetch;
+  window.fetch = async function(url, opts) {
+    const u = typeof url === "string" ? url : (url && url.url) || "";
+    if (u.includes("/api/voltage-settings") && opts && opts.method === "POST" && opts.body) {
+      try {
+        const b = JSON.parse(opts.body);
+        const ids = {deyeHighV:"deye_high_v", deyeLowV:"deye_low_v", deyeMaxChargeA:"deye_max_charge_a", deyeMinChargeA:"deye_min_charge_a"};
+        for (const [id, k] of Object.entries(ids)) { const el = document.getElementById(id); if (el) b[k] = Number(el.value); }
+        opts = Object.assign({}, opts, { body: JSON.stringify(b) });
+      } catch (e) {}
+    }
+    const r = await origFetch.apply(this, [url, opts]);
+    if (u.includes("/api/data") || u.includes("/api/settings/auth")) {
+      r.clone().json().then(d => {
+        if (d && d.voltage_settings) {
+          injectDeyeFields();
+          const m = {deyeHighV:d.voltage_settings.deye_high_v, deyeLowV:d.voltage_settings.deye_low_v, deyeMaxChargeA:d.voltage_settings.deye_max_charge_a, deyeMinChargeA:d.voltage_settings.deye_min_charge_a};
+          for (const [id, v] of Object.entries(m)) { const el = document.getElementById(id); if (el && v != null && document.activeElement !== el) el.value = v; }
+        }
+        if (d && d.deye && d.deye.grid_charge_limit_a != null) {
+          let bg = document.getElementById("deyeChargeLimitBadge");
+          if (!bg) {
+            const h = Array.from(document.querySelectorAll(".card-header, .panel-header, h2, h3")).find(x => x.textContent && x.textContent.toUpperCase().includes("DEYE"));
+            if (h) { bg = document.createElement("span"); bg.id = "deyeChargeLimitBadge"; bg.style.cssText = "margin-left:8px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(59,130,246,0.18);color:#60a5fa;border:1px solid rgba(59,130,246,0.35);"; h.appendChild(bg); }
+          }
+          if (bg) bg.textContent = `Ліміт: ${d.deye.grid_charge_limit_a} А (~${((d.deye.grid_charge_limit_a * (d.deye.battery_v || 53)) / 1000).toFixed(2)} кВт)`;
+        }
+      }).catch(() => {});
+    }
+    return r;
+  };
+  document.addEventListener("DOMContentLoaded", injectDeyeFields);
+  setInterval(injectDeyeFields, 1000);
+})();
