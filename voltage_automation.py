@@ -327,15 +327,25 @@ class VoltageAutomation:
                         else f"напруга L1 знизилась до {v_l1} В (поріг < {fast_charge_stop_v} В)"
                     )
                     try:
-                        self._log(f"ACTION -> Повернення в self_consumption (~1.85 кВт): {reason}")
                         self._call_set_mode("self_consumption")
-                        self._call_set_reserve(max_res)
                         self.fast_charge_active = False
                         self.last_action_ts = now
-                        self.send_telegram(
-                            f"🔄 <b>Автоматика: перехід у штатний заряд (self_consumption)</b>\n"
-                            f"ℹ️ Причина: {reason}"
-                        )
+                        if level >= max_res:
+                            applied = self._call_set_reserve(standby_res)
+                            self.charge_paused = True
+                            self._log(f"ACTION -> Цільовий заряд досягнуто ({round(level, 1)}% >= {max_res}%): перехід в очікування (Res={applied}%)")
+                            self.send_telegram(
+                                f"✅ <b>Автоматика: заряд досяг цілі ({round(level, 1)}%) — режим очікування</b>\n"
+                                f"📊 Режим <b>self_consumption</b>, резерв <b>{applied}%</b>"
+                            )
+                        else:
+                            applied = self._call_set_reserve(max_res)
+                            self.charge_paused = False
+                            self._log(f"ACTION -> Повернення в self_consumption (~1.85 кВт): {reason}")
+                            self.send_telegram(
+                                f"🔄 <b>Автоматика: перехід у штатний заряд (self_consumption)</b>\n"
+                                f"ℹ️ Причина: {reason}"
+                            )
                     except Exception as e:
                         self._log_error(f"ERROR -> Вихід зі швидкого заряду: {e}")
                         self.send_telegram(f"⚠️ Помилка повернення в self_consumption: {e}")
