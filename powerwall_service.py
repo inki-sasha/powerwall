@@ -299,10 +299,14 @@ def powerwall_worker():
                                 except Exception:
                                     pass
                                 deye_line = f"\n🔋 Заряд Deye: <b>{d_soc}%</b> ({d_v} В){d_eta_s}"
+                            deye_load_line = ""
+                            if deye_snap.get("online"):
+                                d_load_kw = round(abs(deye_snap.get("load_w", 0) or 0) / 1000.0, 2)
+                                deye_load_line = f"\n🏠 Навантаження Deye: <b>{d_load_kw} кВт</b>"
                             send_telegram(
                                 f"⚡️ <b>Зникла зовнішня мережа!</b>\n"
                                 f"🔋 Заряд Powerwall: <b>{round(level, 1)}%</b>{pw_eta_s}{deye_line}\n"
-                                f"🏠 Навантаження будинку: <b>{round(abs(load_w)/1000, 2)} кВт</b>"
+                                f"🏠 Навантаження Powerwall: <b>{round(abs(load_w)/1000, 2)} кВт</b>{deye_load_line}"
                             )
                     elif is_online and not last_grid_online:
                         online_streak += 1
