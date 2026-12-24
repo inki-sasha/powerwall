@@ -371,14 +371,33 @@ def powerwall_worker():
                     elif (now_float - last_discharge_report_ts) >= (rep_min * 60):
                         last_discharge_report_ts = now_float
                         lines = ["🔋 <b>Звіт про розряд батареї</b>"]
+                        def _fmt_eta(kwh_avail, kw_draw):
+                            if kw_draw <= 0.05:
+                                return "∞"
+                            hrs = kwh_avail / kw_draw
+                            h = int(hrs)
+                            m = int(round((hrs - h) * 60))
+                            if m == 60:
+                                h += 1
+                                m = 0
+                            return f"~{h} год {m:02d} хв" if h > 0 else f"~{m} хв"
+
                         if level is not None:
                             pw_kw = round((power_data.get("battery", 0) or 0) / 1000.0, 2)
-                            lines.append(f"• Powerwall: <b>{round(level, 1)}%</b> ({pw_kw:+.2f} кВт)")
+                            pw_avail = max(0.0, (float(level) - 5.0) * 0.135)
+                            pw_eta = _fmt_eta(pw_avail, max(pw_kw, abs(power_data.get("load", 0) or 0) / 1000.0))
+                            lines.append(f"• Powerwall: <b>{round(level, 1)}%</b> ({pw_kw:+.2f} кВт | {pw_eta})")
                         if deye_snap.get("online"):
                             d_soc = deye_snap.get("soc_num", deye_snap.get("soc", "—"))
                             d_v = deye_snap.get("battery_v", "—")
                             d_kw = round((deye_snap.get("battery_w", 0) or 0) / 1000.0, 2)
-                            lines.append(f"• Deye: <b>{d_soc}%</b> ({d_v} В, {d_kw:+.2f} кВт)")
+                            try:
+                                d_avail = max(0.0, (float(d_soc) - 10.0) * 0.1608)
+                                d_load = max(d_kw, abs(deye_snap.get("load_w", 0) or 0) / 1000.0)
+                                d_eta = _fmt_eta(d_avail, d_load)
+                            except Exception:
+                                d_eta = "—"
+                            lines.append(f"• Deye: <b>{d_soc}%</b> ({d_v} В, {d_kw:+.2f} кВт | {d_eta})")
                         send_telegram("\n".join(lines))
                 else:
                     last_discharge_report_ts = 0.0

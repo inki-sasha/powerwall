@@ -429,6 +429,15 @@ async function sendTestAlert(target) {
     }
 }
 
+function formatAutonomyEta(kwh, kw) {
+    if (!kw || kw < 0.05) return '∞';
+    const totalMin = Math.round((kwh / kw) * 60);
+    if (totalMin <= 0) return '0 хв';
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return h > 0 ? `~${h} год ${String(m).padStart(2, '0')} хв` : `~${m} хв`;
+}
+
 let isFetching = false;
 
 async function fetchDashboardData() {
@@ -484,7 +493,11 @@ async function fetchDashboardData() {
         siteStatusEl.textContent = payload.site_status;
         siteStatusEl.className = 'deye-box-sub ' + payload.site_class;
 
-        document.getElementById('reserveVal').textContent = 'Резерв: ' + payload.reserve + '%';
+        const pwAvailKwh = Math.max(0, ((Number(payload.level_num) || 0) - 5) * 0.135);
+        const pwBatKw = Number(payload.bat_kw) || 0;
+        const pwLoadKw = Number(payload.load_kw) || 0;
+        const pwEta = formatAutonomyEta(pwAvailKwh, pwBatKw > 0.05 ? pwBatKw : pwLoadKw);
+        document.getElementById('reserveVal').textContent = 'Резерв: ' + payload.reserve + '%  •  Запас: ' + pwEta;
         const modalCurrRes = document.getElementById('modalCurrentReserve');
         if (modalCurrRes) {
             modalCurrRes.textContent = payload.reserve + '%';
@@ -503,7 +516,12 @@ async function fetchDashboardData() {
             deyeBadge.className = 'deye-badge' + (payload.deye.online ? '' : ' offline');
 
             document.getElementById('deyeSocVal').textContent = payload.deye.soc + '%';
-            document.getElementById('deyeBatVVal').textContent = payload.deye.bat_v + ' В';
+            const dSoc = Number(payload.deye.soc_num ?? payload.deye.soc ?? 0);
+            const dAvailKwh = Math.max(0, (dSoc - 10) * 0.1608);
+            const dBatKw = (Number(payload.deye.bat_w) || 0) / 1000;
+            const dLoadKw = (Number(payload.deye.load_w) || 0) / 1000;
+            const dEta = payload.deye.online ? formatAutonomyEta(dAvailKwh, dBatKw > 0.05 ? dBatKw : dLoadKw) : '—';
+            document.getElementById('deyeBatVVal').textContent = payload.deye.bat_v + ' В  •  Запас: ' + dEta;
             document.getElementById('deyeSocBar').style.width = payload.deye.soc_num + '%';
 
             document.getElementById('deyeBatWVal').textContent = (typeof payload.deye.bat_w === 'number' ? (payload.deye.bat_w / 1000).toFixed(2) : payload.deye.bat_w) + ' кВт';
