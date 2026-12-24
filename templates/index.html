@@ -115,8 +115,8 @@
                         </div>
                         <div class="deye-box">
                             <div class="deye-box-title">Мережа вхід</div>
-                            <div class="deye-box-val" id="deyeGridVVal">{{ data.deye.grid_v }} В</div>
-                            <div class="deye-box-sub" id="deyeGridWVal">{{ '%.2f'|format((data.deye.grid_w|float)/1000) if data.deye.grid_w is number else data.deye.grid_w }} кВт</div>
+                            <div class="deye-box-val" id="deyeGridVVal">{{ '%.2f'|format((data.deye.grid_w|float)/1000) if data.deye.grid_w is number else data.deye.grid_w }} кВт</div>
+                            <div class="deye-box-sub" id="deyeGridWVal">{{ data.deye.grid_v }} В</div>
                         </div>
                         <div class="deye-box">
                             <div class="deye-box-title">Навантаження</div>

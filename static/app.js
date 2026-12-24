@@ -511,8 +511,8 @@ async function fetchDashboardData() {
             deyeBatStatusEl.textContent = payload.deye.bat_status;
             deyeBatStatusEl.className = 'deye-box-sub ' + payload.deye.bat_class;
 
-            document.getElementById('deyeGridVVal').textContent = payload.deye.grid_v + ' В';
-            document.getElementById('deyeGridWVal').textContent = (typeof payload.deye.grid_w === 'number' ? (payload.deye.grid_w / 1000).toFixed(2) : payload.deye.grid_w) + ' кВт';
+            document.getElementById('deyeGridWVal').textContent = payload.deye.grid_v + ' В';
+            document.getElementById('deyeGridVVal').textContent = (typeof payload.deye.grid_w === 'number' ? (payload.deye.grid_w / 1000).toFixed(2) : payload.deye.grid_w) + ' кВт';
             document.getElementById('deyeLoadWVal').textContent = (typeof payload.deye.load_w === 'number' ? (payload.deye.load_w / 1000).toFixed(2) : payload.deye.load_w) + ' кВт';
         }
 
