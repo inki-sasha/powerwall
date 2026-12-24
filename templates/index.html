@@ -110,17 +110,17 @@
                     <div class="deye-metrics-grid">
                         <div class="deye-box">
                             <div class="deye-box-title">АКБ Deye</div>
-                            <div class="deye-box-val" id="deyeBatWVal">{{ data.deye.bat_w }} Вт</div>
+                            <div class="deye-box-val" id="deyeBatWVal">{{ '%.2f'|format((data.deye.bat_w|float)/1000) if data.deye.bat_w is number else data.deye.bat_w }} кВт</div>
                             <div class="deye-box-sub {{ data.deye.bat_class }}" id="deyeBatStatus">{{ data.deye.bat_status }}</div>
                         </div>
                         <div class="deye-box">
                             <div class="deye-box-title">Мережа вхід</div>
                             <div class="deye-box-val" id="deyeGridVVal">{{ data.deye.grid_v }} В</div>
-                            <div class="deye-box-sub" id="deyeGridWVal">{{ data.deye.grid_w }} Вт</div>
+                            <div class="deye-box-sub" id="deyeGridWVal">{{ '%.2f'|format((data.deye.grid_w|float)/1000) if data.deye.grid_w is number else data.deye.grid_w }} кВт</div>
                         </div>
                         <div class="deye-box">
                             <div class="deye-box-title">Навантаження</div>
-                            <div class="deye-box-val" id="deyeLoadWVal">{{ data.deye.load_w }} Вт</div>
+                            <div class="deye-box-val" id="deyeLoadWVal">{{ '%.2f'|format((data.deye.load_w|float)/1000) if data.deye.load_w is number else data.deye.load_w }} кВт</div>
                             <div class="deye-box-sub">Вихід Deye</div>
                         </div>
                     </div>

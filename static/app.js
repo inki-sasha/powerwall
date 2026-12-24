@@ -506,14 +506,14 @@ async function fetchDashboardData() {
             document.getElementById('deyeBatVVal').textContent = payload.deye.bat_v + ' В';
             document.getElementById('deyeSocBar').style.width = payload.deye.soc_num + '%';
 
-            document.getElementById('deyeBatWVal').textContent = payload.deye.bat_w + ' Вт';
+            document.getElementById('deyeBatWVal').textContent = (typeof payload.deye.bat_w === 'number' ? (payload.deye.bat_w / 1000).toFixed(2) : payload.deye.bat_w) + ' кВт';
             const deyeBatStatusEl = document.getElementById('deyeBatStatus');
             deyeBatStatusEl.textContent = payload.deye.bat_status;
             deyeBatStatusEl.className = 'deye-box-sub ' + payload.deye.bat_class;
 
             document.getElementById('deyeGridVVal').textContent = payload.deye.grid_v + ' В';
-            document.getElementById('deyeGridWVal').textContent = payload.deye.grid_w + ' Вт';
-            document.getElementById('deyeLoadWVal').textContent = payload.deye.load_w + ' Вт';
+            document.getElementById('deyeGridWVal').textContent = (typeof payload.deye.grid_w === 'number' ? (payload.deye.grid_w / 1000).toFixed(2) : payload.deye.grid_w) + ' кВт';
+            document.getElementById('deyeLoadWVal').textContent = (typeof payload.deye.load_w === 'number' ? (payload.deye.load_w / 1000).toFixed(2) : payload.deye.load_w) + ' кВт';
         }
 
         const vL1El = document.getElementById('vL1Val');
