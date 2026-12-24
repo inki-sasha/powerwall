@@ -938,6 +938,35 @@ setInterval(() => { if (window.__deyeDisabled) document.querySelectorAll(".test-
     });
 
     wrapper.appendChild(leftCol);
+    const testBtns = Array.from(rightCol.querySelectorAll("button")).filter(b => b.id !== "voltageSaveBtn");
+    const saveBtn = rightCol.querySelector("#voltageSaveBtn") || container.querySelector("#voltageSaveBtn");
+    const oldFooter = testBtns[0] && testBtns[0].parentElement;
+
+    if (testBtns.length) {
+      const testGrid = document.createElement("div");
+      testGrid.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px;width:100%;";
+      testBtns.forEach(b => {
+        b.style.width = "100%";
+        b.style.margin = "0";
+        b.style.justifyContent = "center";
+        b.style.textAlign = "center";
+        testGrid.appendChild(b);
+      });
+      rightCol.appendChild(testGrid);
+    }
+
+    if (saveBtn) {
+      const saveRow = document.createElement("div");
+      saveRow.style.cssText = "display:flex;justify-content:flex-end;margin-top:16px;width:100%;";
+      saveBtn.style.width = "100%";
+      saveRow.appendChild(saveBtn);
+      rightCol.appendChild(saveRow);
+    }
+
+    if (oldFooter && oldFooter !== rightCol && oldFooter.children.length === 0) {
+      oldFooter.remove();
+    }
+
     wrapper.appendChild(rightCol);
   }
 
