@@ -8,6 +8,9 @@ import urllib.request
 from datetime import datetime
 import pypowerwall
 
+PW_CAPACITY_KWH = float(os.getenv("PW_CAPACITY_KWH", "13.5"))
+DEYE_CAPACITY_KWH = float(os.getenv("DEYE_CAPACITY_KWH", "16.08"))
+
 from deye_service import DEYE_IP, get_deye_snapshot
 from history_db import (
     append_history_point,
@@ -275,9 +278,30 @@ def powerwall_worker():
                         if offline_streak >= 2:
                             last_grid_online = False
                             offline_streak = 0
+                            pw_eta_s = ""
+                            if level is not None:
+                                pw_av = max(0.0, (float(level) - 5.0) * (PW_CAPACITY_KWH / 100.0))
+                                pw_dw = max((power_data.get("battery", 0) or 0) / 1000.0, abs(load_w) / 1000.0)
+                                if pw_dw > 0.05:
+                                    hrs = pw_av / pw_dw
+                                    pw_eta_s = f" (~{int(hrs)} год {int(round((hrs - int(hrs)) * 60)):02d} хв)"
+                            deye_line = ""
+                            if deye_snap.get("online"):
+                                d_soc = deye_snap.get("soc_num", deye_snap.get("soc", "—"))
+                                d_v = deye_snap.get("battery_v", "—")
+                                d_eta_s = ""
+                                try:
+                                    d_av = max(0.0, (float(d_soc) - 10.0) * (DEYE_CAPACITY_KWH / 100.0))
+                                    d_dw = max((deye_snap.get("battery_w", 0) or 0) / 1000.0, abs(deye_snap.get("load_w", 0) or 0) / 1000.0)
+                                    if d_dw > 0.05:
+                                        d_hrs = d_av / d_dw
+                                        d_eta_s = f" (~{int(d_hrs)} год {int(round((d_hrs - int(d_hrs)) * 60)):02d} хв)"
+                                except Exception:
+                                    pass
+                                deye_line = f"\n🔋 Заряд Deye: <b>{d_soc}%</b> ({d_v} В){d_eta_s}"
                             send_telegram(
                                 f"⚡️ <b>Зникла зовнішня мережа!</b>\n"
-                                f"🔋 Заряд Powerwall: <b>{round(level, 1)}%</b>\n"
+                                f"🔋 Заряд Powerwall: <b>{round(level, 1)}%</b>{pw_eta_s}{deye_line}\n"
                                 f"🏠 Навантаження будинку: <b>{round(abs(load_w)/1000, 2)} кВт</b>"
                             )
                     elif is_online and not last_grid_online:
@@ -286,9 +310,14 @@ def powerwall_worker():
                         if online_streak >= 2:
                             last_grid_online = True
                             online_streak = 0
+                            deye_rest_line = ""
+                            if deye_snap.get("online"):
+                                d_soc = deye_snap.get("soc_num", deye_snap.get("soc", "—"))
+                                d_v = deye_snap.get("battery_v", "—")
+                                deye_rest_line = f"\n🔋 Заряд Deye: <b>{d_soc}%</b> ({d_v} В)"
                             send_telegram(
                                 f"✅ <b>Зовнішню мережу відновлено!</b>\n"
-                                f"🔋 Заряд Powerwall: <b>{round(level, 1)}%</b>"
+                                f"🔋 Заряд Powerwall: <b>{round(level, 1)}%</b>{deye_rest_line}"
                             )
                     else:
                         offline_streak = 0
@@ -384,7 +413,7 @@ def powerwall_worker():
 
                         if level is not None:
                             pw_kw = round((power_data.get("battery", 0) or 0) / 1000.0, 2)
-                            pw_avail = max(0.0, (float(level) - 5.0) * 0.135)
+                            pw_avail = max(0.0, (float(level) - 5.0) * (PW_CAPACITY_KWH / 100.0))
                             pw_eta = _fmt_eta(pw_avail, max(pw_kw, abs(power_data.get("load", 0) or 0) / 1000.0))
                             lines.append(f"• Powerwall: <b>{round(level, 1)}%</b> ({pw_kw:+.2f} кВт | {pw_eta})")
                         if deye_snap.get("online"):
@@ -392,7 +421,7 @@ def powerwall_worker():
                             d_v = deye_snap.get("battery_v", "—")
                             d_kw = round((deye_snap.get("battery_w", 0) or 0) / 1000.0, 2)
                             try:
-                                d_avail = max(0.0, (float(d_soc) - 10.0) * 0.1608)
+                                d_avail = max(0.0, (float(d_soc) - 10.0) * (DEYE_CAPACITY_KWH / 100.0))
                                 d_load = max(d_kw, abs(deye_snap.get("load_w", 0) or 0) / 1000.0)
                                 d_eta = _fmt_eta(d_avail, d_load)
                             except Exception:
@@ -501,5 +530,7 @@ def get_current_snapshot(range_key="2h"):
         "deye": deye_data,
         "energy": energy_data,
         "history": get_filtered_history(range_key),
+        "pw_capacity_kwh": PW_CAPACITY_KWH,
+        "deye_capacity_kwh": DEYE_CAPACITY_KWH,
         "updated_at": datetime.now().strftime("%H:%M:%S")
     }

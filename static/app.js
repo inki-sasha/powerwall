@@ -493,7 +493,7 @@ async function fetchDashboardData() {
         siteStatusEl.textContent = payload.site_status;
         siteStatusEl.className = 'deye-box-sub ' + payload.site_class;
 
-        const pwAvailKwh = Math.max(0, ((Number(payload.level_num) || 0) - 5) * 0.135);
+        const pwAvailKwh = Math.max(0, ((Number(payload.level_num) || 0) - 5) * ((Number(payload.pw_capacity_kwh) || 13.5) / 100));
         const pwBatKw = Number(payload.bat_kw) || 0;
         const pwLoadKw = Number(payload.load_kw) || 0;
         const pwEta = formatAutonomyEta(pwAvailKwh, pwBatKw > 0.05 ? pwBatKw : pwLoadKw);
@@ -517,7 +517,7 @@ async function fetchDashboardData() {
 
             document.getElementById('deyeSocVal').textContent = payload.deye.soc + '%';
             const dSoc = Number(payload.deye.soc_num ?? payload.deye.soc ?? 0);
-            const dAvailKwh = Math.max(0, (dSoc - 10) * 0.1608);
+            const dAvailKwh = Math.max(0, (dSoc - 10) * ((Number(payload.deye_capacity_kwh) || 16.08) / 100));
             const dBatKw = (Number(payload.deye.bat_w) || 0) / 1000;
             const dLoadKw = (Number(payload.deye.load_w) || 0) / 1000;
             const dEta = payload.deye.online ? formatAutonomyEta(dAvailKwh, dBatKw > 0.05 ? dBatKw : dLoadKw) : '—';
