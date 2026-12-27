@@ -662,7 +662,8 @@ setInterval(() => { if (window.__deyeDisabled) document.querySelectorAll(".test-
     { id: 'deye_high_v', label: 'Deye: напруга високого струму заряду (В)', step: '0.5', min: 150, max: 260, def: 210.0 },
     { id: 'deye_low_v', label: 'Deye: напруга зниженого струму заряду (В)', step: '0.5', min: 140, max: 250, def: 195.0 },
     { id: 'deye_max_charge_a', label: 'Deye: високий струм заряду (А)', step: '1', min: 0, max: 190, def: 40 },
-    { id: 'deye_min_charge_a', label: 'Deye: низький струм заряду (А)', step: '1', min: 0, max: 190, def: 10 }
+    { id: 'deye_min_charge_a', label: 'Deye: низький струм заряду (А)', step: '1', min: 0, max: 190, def: 10 },
+    { id: 'deye_max_charge_soc', label: 'Deye: макс. SOC для авто-струму, % (100 = завжди)', step: '1', min: 50, max: 100, def: 94, fullWidth: true }
   ];
 
   function injectDeyeSettingsUI() {
@@ -672,6 +673,7 @@ setInterval(() => { if (window.__deyeDisabled) document.querySelectorAll(".test-
     DEYE_FIELDS.forEach(f => {
       const wrap = document.createElement('div');
       wrap.className = 'voltage-field deye-only-field';
+      if (f.fullWidth) wrap.style.gridColumn = 'span 2';
       wrap.innerHTML = `<label for="${f.id}">${f.label}</label>` +
         `<input class="num-input" type="number" id="${f.id}" step="${f.step}" min="${f.min}" max="${f.max}" value="${f.def}">`;
       grid.appendChild(wrap);
@@ -798,6 +800,7 @@ setInterval(() => { if (window.__deyeDisabled) document.querySelectorAll(".test-
         <div class="voltage-field"><label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:3px;">Напруга зниженого струму Deye (В)</label><input type="number" step="0.5" id="deyeLowV" class="num-input" value="195"></div>
         <div class="voltage-field"><label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:3px;">Високий струм заряду Deye (А)</label><input type="number" step="1" min="0" max="185" id="deyeMaxChargeA" class="num-input" value="40"></div>
         <div class="voltage-field"><label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:3px;">Знижений струм заряду Deye (А)</label><input type="number" step="1" min="0" max="185" id="deyeMinChargeA" class="num-input" value="10"></div>
+        <div class="voltage-field" style="grid-column:span 2;"><label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:3px;">Deye: макс. SOC для авто-струму, % (100 = завжди)</label><input type="number" step="1" min="50" max="100" id="deyeMaxChargeSoc" class="num-input" value="94"></div>
       </div>`;
     row.parentElement.insertBefore(div, row);
   }
@@ -808,7 +811,7 @@ setInterval(() => { if (window.__deyeDisabled) document.querySelectorAll(".test-
     if (u.includes("/api/voltage-settings") && opts && opts.method === "POST" && opts.body) {
       try {
         const b = JSON.parse(opts.body);
-        const ids = {deyeHighV:"deye_high_v", deyeLowV:"deye_low_v", deyeMaxChargeA:"deye_max_charge_a", deyeMinChargeA:"deye_min_charge_a"};
+        const ids = {deyeHighV:"deye_high_v", deyeLowV:"deye_low_v", deyeMaxChargeA:"deye_max_charge_a", deyeMinChargeA:"deye_min_charge_a", deyeMaxChargeSoc:"deye_max_charge_soc"};
         for (const [id, k] of Object.entries(ids)) { const el = document.getElementById(id); if (el) b[k] = Number(el.value); }
         opts = Object.assign({}, opts, { body: JSON.stringify(b) });
       } catch (e) {}
@@ -818,7 +821,7 @@ setInterval(() => { if (window.__deyeDisabled) document.querySelectorAll(".test-
       r.clone().json().then(d => {
         if (d && d.voltage_settings) {
           injectDeyeFields();
-          const m = {deyeHighV:d.voltage_settings.deye_high_v, deyeLowV:d.voltage_settings.deye_low_v, deyeMaxChargeA:d.voltage_settings.deye_max_charge_a, deyeMinChargeA:d.voltage_settings.deye_min_charge_a};
+          const m = {deyeHighV:d.voltage_settings.deye_high_v, deyeLowV:d.voltage_settings.deye_low_v, deyeMaxChargeA:d.voltage_settings.deye_max_charge_a, deyeMinChargeA:d.voltage_settings.deye_min_charge_a, deyeMaxChargeSoc:d.voltage_settings.deye_max_charge_soc};
           for (const [id, v] of Object.entries(m)) { const el = document.getElementById(id); if (el && v != null && document.activeElement !== el) el.value = v; }
         }
         if (d && d.deye && d.deye.grid_charge_limit_a != null) {

@@ -49,6 +49,14 @@ class DeyeAutomation:
         curr_limit = deye_data.get("grid_charge_limit_a")
         bat_v = deye_data.get("bat_v") or 53.0
         soc = deye_data.get("soc")
+        max_soc = int(vs.get("deye_max_charge_soc", 94))
+
+        if soc is not None and max_soc < 100 and float(soc) >= max_soc:
+            self._low_ticks = 0
+            self._high_ticks = 0
+            if DEBUG_LOG:
+                logger.info(f"SKIP -> SOC={soc}% >= max_soc={max_soc}%, зміну струму вимкнено")
+            return
 
         if not self._synced and curr_limit is not None:
             self._synced = True

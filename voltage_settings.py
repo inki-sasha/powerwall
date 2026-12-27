@@ -32,6 +32,7 @@ DEFAULTS: Dict[str, Any] = {
     "deye_low_v": 195.0,
     "deye_max_charge_a": 40,
     "deye_min_charge_a": 10,
+    "deye_max_charge_soc": 94,
 }
 
 
@@ -83,6 +84,14 @@ def _sanitize(raw: Dict[str, Any]) -> Dict[str, Any]:
 
     if res["deye_min_charge_a"] > res["deye_max_charge_a"]:
         res["deye_min_charge_a"] = res["deye_max_charge_a"]
+
+    if "deye_max_charge_soc" in raw and raw["deye_max_charge_soc"] is not None:
+        try:
+            val = int(round(float(raw["deye_max_charge_soc"])))
+            if 50 <= val <= 100:
+                res["deye_max_charge_soc"] = val
+        except (ValueError, TypeError):
+            pass
 
     if "discharge_report_interval_min" in raw and raw["discharge_report_interval_min"] is not None:
         try:
