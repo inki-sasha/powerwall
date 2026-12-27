@@ -8,3 +8,8 @@ voltage_settings.json
 history.db
 history.db-wal
 history.db-shm
+.powerwall
+.pypowerwall.auth
+.pypowerwall.site
+tedapi_rsa_private.pem
+tedapi_rsa_public.der
